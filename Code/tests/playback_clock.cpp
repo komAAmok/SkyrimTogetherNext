@@ -7,7 +7,11 @@
 #include <random>
 #include <vector>
 
-using Catch::Approx;
+// Tolerances are spelled out rather than written with Catch::Approx. In the
+// Catch2 v2 headers this build resolves to, the scalar Approx lives in
+// Catch::Detail and `Catch::Approx` - the name a `using Catch::Approx` imports -
+// resolves to the Matchers overload that takes a std::vector, so `Approx(1.0)`
+// has no viable constructor.
 
 namespace
 {
@@ -231,7 +235,7 @@ TEST_CASE("Playback clock", "[client.playback_clock]")
         clock.Advance(now);
 
         // Caught up exactly, rather than overshooting and having to slow down again
-        REQUIRE(clock.GetPlaybackRate() == Approx(1.0).margin(0.01));
+        REQUIRE(std::abs(clock.GetPlaybackRate() - 1.0) <= 0.01);
     }
 
     SECTION("Does not depend on the owner's clock matching ours")
@@ -240,7 +244,10 @@ TEST_CASE("Playback clock", "[client.playback_clock]")
         NetworkConditions farClock;
         farClock.OwnerClockOffset = 1'712'345'678'901;
 
-        REQUIRE(Simulate(nearClock).MeanDelay == Approx(Simulate(farClock).MeanDelay).margin(0.01));
+        const double nearMeanDelay = Simulate(nearClock).MeanDelay;
+        const double farMeanDelay = Simulate(farClock).MeanDelay;
+
+        REQUIRE(std::abs(nearMeanDelay - farMeanDelay) <= 0.01);
     }
 
     SECTION("Jumps instead of crawling when the owner's timeline jumps")
@@ -273,7 +280,7 @@ TEST_CASE("Playback clock", "[client.playback_clock]")
         REQUIRE(clock.AddSample(33.0, 1033));
         REQUIRE_FALSE(clock.AddSample(40.0, 1033));
 
-        REQUIRE(clock.GetSnapshotInterval() == Approx(33.0));
-        REQUIRE(clock.GetJitter() == Approx(0.0));
+        REQUIRE(std::abs(clock.GetSnapshotInterval() - 33.0) < 1e-9);
+        REQUIRE(std::abs(clock.GetJitter()) < 1e-9);
     }
 }

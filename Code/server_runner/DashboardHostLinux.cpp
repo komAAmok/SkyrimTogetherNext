@@ -6,6 +6,15 @@
 
 #include <GLFW/glfw3.h>
 
+// The xmake glfw package publishes GLFW_INCLUDE_NONE to everything that depends
+// on it (its glfw_include config defaults to "none"), so <GLFW/glfw3.h> brings in
+// no GL header at all and the glViewport/glClearColor/glClear calls at the bottom
+// of this file have no declaration - which is exactly how the first Linux build
+// failed. Ask for the header those entry points live in; the opengl package is
+// what links them, and glClear/glViewport are core GL 1.1, present in a 3.3 core
+// context.
+#include <GL/gl.h>
+
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>

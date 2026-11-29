@@ -1064,7 +1064,7 @@
   "bytes16": "48895c2408574883ec208b812c090000"
  },
  "42345": {
-  "var": "setEnabled",
+  "var": "setActivateEnabled",
   "callsite": "Games/Skyrim/AI/Movement/PlayerControls.cpp:13",
   "ea_1170": "0x14079b290",
   "size": 19,

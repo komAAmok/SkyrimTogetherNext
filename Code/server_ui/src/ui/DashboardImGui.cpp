@@ -1,13 +1,17 @@
 // DashboardImGui.cpp - the thin draw layer of the server dashboard.
 //
 // ===========================================================================
-// NOT COMPILE-VERIFIED. THIS FILE HAS NEVER BEEN COMPILED OR RUN.
-// imgui.h is an xmake package and is not present in this repository, so no
-// compiler on the development host can build this translation unit. It is
-// written against the public ImGui API and must be compiled on a host where
-// the package resolves (xmake build). Do not read the tests passing as
-// evidence that this file is correct - they cover DashboardModel and
-// Sparkline only, which is exactly why the split exists.
+// Written against the ImGui API this repository actually pins: the xmake
+// package `imgui v1.89.7` (xmake.lua, both platforms). That version has no
+// ImGuiChildFlags type at all - BeginChild() takes a bool border there - so a
+// signature copied from the v1.90 documentation compiles nowhere. The two
+// BeginChild calls below are the places that mattered; keep them in the 1.89
+// form unless the package pin is raised for the whole tree.
+//
+// The file is syntax-checked against that header, not built by a maintainer's
+// local toolchain: imgui.h is a package, so only a real `xmake build` compiles
+// it. Do not read the tests passing as evidence that this file is correct -
+// they cover DashboardModel and Sparkline only, which is why the split exists.
 // ===========================================================================
 //
 // Contract with the rest of the stream: this file decides nothing.
@@ -88,7 +92,9 @@ void BeginPanel(const char* acId, float aHeight)
     ImGui::PushStyleColor(ImGuiCol_Border, kBorder);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::BeginChild(acId, ImVec2(0.0f, aHeight), ImGuiChildFlags_Borders,
+    // Third argument is the border flag (bool) in the pinned v1.89.7 API, not an
+    // ImGuiChildFlags value: that type only exists from v1.90 on.
+    ImGui::BeginChild(acId, ImVec2(0.0f, aHeight), true,
         ImGuiWindowFlags_NoScrollbar);
 }
 
@@ -414,7 +420,9 @@ void DrawConsole(DashboardModel& aModel, const DashboardActions& acActions, floa
     const RowRange range = aModel.VisibleLogRows();
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanelAlt);
-    ImGui::BeginChild("##loglist", ImVec2(0.0f, listHeight), ImGuiChildFlags_None,
+    // Border off, both scrollbars off: the list scrolls through the model's own
+    // offset, not through ImGui's. The flag is a plain bool in v1.89.7.
+    ImGui::BeginChild("##loglist", ImVec2(0.0f, listHeight), false,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     ImDrawList* draw = ImGui::GetWindowDrawList();

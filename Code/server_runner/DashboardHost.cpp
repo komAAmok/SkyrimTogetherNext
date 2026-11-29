@@ -169,7 +169,11 @@ int RunDashboardWindow(serverui::DashboardModel& aModel, const DashboardHostActi
     wc.style = CS_CLASSDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    // IDC_ARROW is MAKEINTRESOURCEA when UNICODE is not defined, and this file
+    // never defines it, so LoadCursorW(nullptr, IDC_ARROW) is a C2664 against a
+    // real Windows SDK: an LPSTR cannot be passed as an LPCWSTR. The generic
+    // name resolves to the width the rest of this translation unit uses.
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"STRDashboardHost";
     RegisterClassExW(&wc);
 

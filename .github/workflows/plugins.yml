@@ -380,6 +380,21 @@ jobs:
         shell: pwsh
         run: python Code/plugins/tools/plugin_patches.py verify
 
+      # Applied here, before every gate that reads plugin source, because some of
+      # those gates check code that exists ONLY as a patch in this repository.
+      # The clearest case is the transport gate below: the relay's reserved-field
+      # refusal and the bridge's tail reader live in
+      # Code/plugins/patches/STRPluginMessagingAPI/0003, so the pinned submodule
+      # does not contain them and a gate run against the pristine tree fails on
+      # precisely the fix this repository ships. It has to come after the two
+      # gates above, which both want the pristine pinned content.
+      #
+      # The declarations that ship are the patched ones too, so the SKEE gate
+      # further down wants the tree in this state as well. apply is idempotent.
+      - name: Apply the plugin patches
+        shell: pwsh
+        run: python Code/plugins/tools/plugin_patches.py apply
+
       # The Papyrus compiler this project builds its scripts with is a pinned
       # GitHub release asset, and the pin cannot compile one of the shipping
       # scripts - the fix is unreleased. The archive under snapshots/tools is
@@ -409,14 +424,8 @@ jobs:
       # declarations are checked against RaceMenu's real order here, and each one
       # must carry the version it is valid for.
       #
-      # The declarations that ship are the patched ones, so the patches have to
-      # be on the tree before this reads it - the same apply the build runs. It
-      # comes after the snapshot and patch gates above, which both want the
-      # pristine pinned content.
-      - name: Apply the plugin patches
-        shell: pwsh
-        run: python Code/plugins/tools/plugin_patches.py apply
-
+      # The declarations that ship are the patched ones, and the patches were
+      # applied above - before the transport gate, which needs them just as much.
       - name: Verify the SKEE interface declarations
         shell: pwsh
         run: python Code/plugins/tools/check_skee_abi.py

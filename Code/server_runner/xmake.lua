@@ -79,7 +79,16 @@ target("SkyrimServerRunner")
         -- DX11 backends (Code/components/imgui), so they are a dependency here,
         -- never a second copy of the same sources: adding those .cpp files again
         -- would duplicate ImGui_ImplWin32_*/ImGui_ImplDX11_* at link time.
+        --
+        -- The package is still declared on THIS target: add_packages inside a
+        -- dependency is private to that dependency, so ImGuiImpl's imgui package
+        -- publishes no include directory to its dependents. Without this line
+        -- DashboardImGui.cpp and DashboardHost.cpp fail with
+        -- C1083: cannot open include file: 'imgui.h' - and only on Windows,
+        -- because the Linux branch below names the package itself. That asymmetry
+        -- is why the Windows build was the one that broke.
         add_deps("ImGuiImpl")
+        add_packages("imgui")
         add_defines("SERVERUI_DASHBOARD_IMGUI=1")
         add_includedirs("../components/imgui")
         add_files(

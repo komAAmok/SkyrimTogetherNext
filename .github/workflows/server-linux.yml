@@ -147,10 +147,13 @@ jobs:
             exit 1
           fi
 
-          # GLFW must be present too: it is the window system the host uses. A
-          # NEEDED entry proves the host's code was linked, not just compiled.
-          if ! readelf -d "$BIN" | grep -qi "glfw"; then
-            echo "::error::GLFW is not linked into the Linux binary"
+          # GLFW must be present too: it is the window system the host uses.
+          # The glfw package builds a static library, so the linked binary has no
+          # NEEDED entry to look for and its symbols are stripped anyway. The
+          # host's object still names the GLFW calls it makes, and the link above
+          # could not have finished unless those resolved.
+          if ! nm -C -u "$host_obj" 2>/dev/null | grep -q "glfwCreateWindow"; then
+            echo "::error::the Linux dashboard host no longer calls GLFW"
             exit 1
           fi
 

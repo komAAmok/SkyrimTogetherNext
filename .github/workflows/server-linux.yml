@@ -58,8 +58,39 @@ jobs:
       - name: Configure
         run: xmake config -y -m release -vD
 
+      # A bare exit code is not a diagnosis. The step log needs a signed-in
+      # account, the job summary does not, so the compiler's own lines go there
+      # the same way windows.yml publishes its xmake failures. Without this the
+      # only thing a failed Linux build says to the outside is "exit code 255".
       - name: Build
-        run: xmake -y -vD
+        shell: bash
+        run: |
+          set +e
+          log="$(mktemp)"
+          xmake -y -vD 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$code" -eq 0 ]; then
+            exit 0
+          fi
+
+          errors="$(grep -E 'error:|fatal error|undefined reference|error [A-Z]+[0-9]+' "$log" | head -200 || true)"
+          if [ -z "$errors" ]; then
+            errors="$(tail -60 "$log")"
+          fi
+
+          {
+            echo '## xmake build failed'
+            echo
+            echo '```'
+            echo "$errors"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          detail="$(printf '%s\n' "$errors" | head -6 | tr '\n' '|')"
+          echo "::error title=xmake build failed (see the job summary)::${detail}"
+          exit 1
 
       - name: Verify the server artifacts exist
         run: |

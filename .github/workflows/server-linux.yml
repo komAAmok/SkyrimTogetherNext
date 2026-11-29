@@ -91,7 +91,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          detail="$(printf '%s\n' "$errors" | head -10 | tr '\n' '|')"
+          detail="$(printf '%s\n' "$errors" | head -40 | tr '\n' '|')"
           echo "::error title=xmake build failed (see the job summary)::${detail}"
           exit 1
 

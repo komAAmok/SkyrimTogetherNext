@@ -67,10 +67,12 @@ PartyService::Party* PartyService::GetPlayerParty(Player* const apPlayer) noexce
         // find, not operator[]: indexing would silently insert a brand new party
         // with a leader id of zero whenever the id no longer resolves, and every
         // caller would then treat that empty party as a real one. Reporting "no
-        // party" is what the callers already handle.
+        // party" is what the callers already handle. value() and not ->second:
+        // a hopscotch_map iterator dereferences to a const value on purpose, and
+        // value() is the accessor that still hands out the stored Party.
         const auto itor = m_parties.find(*inviterPartyComponent.JoinedPartyId);
         if (itor != std::end(m_parties))
-            return &itor->second;
+            return &itor.value();
     }
 
     return nullptr;
@@ -183,7 +185,9 @@ void PartyService::OnPartyChangeLeader(const PacketEvent<PartyChangeLeaderReques
             const auto partyItor = m_parties.find(*inviterPartyComponent.JoinedPartyId);
             if (partyItor != std::end(m_parties))
             {
-                Party& party = partyItor->second;
+                // value(), not ->second: a hopscotch_map iterator dereferences to the pair as const,
+                // and value() is the accessor that hands out the stored Party itself.
+                Party& party = partyItor.value();
                 if (party.LeaderPlayerId == player->GetId())
                 {
                     for (auto& pPlayer : party.Members)
@@ -288,7 +292,7 @@ void PartyService::OnPlayerJoin(const PlayerJoinEvent& acEvent) noexcept
                     if (partyItor == std::end(m_parties))
                         continue;
 
-                    Party& party = partyItor->second;
+                    Party& party = partyItor.value();
 
                     party.Members.push_back(acEvent.pPlayer);
                     acEvent.pPlayer->GetParty().JoinedPartyId = *playerPartyComponent.JoinedPartyId;
@@ -405,7 +409,7 @@ void PartyService::OnPartyAcceptInvite(const PacketEvent<PartyAcceptInviteReques
                 return;
             }
 
-            Party& party = partyItor->second;
+            Party& party = partyItor.value();
 
             if (party.LeaderPlayerId != pInviter->GetId())
             {
@@ -465,7 +469,7 @@ void PartyService::RemovePlayerFromParty(Player* apPlayer) noexcept
             const auto partyItor = m_parties.find(id);
             if (partyItor != std::end(m_parties))
             {
-                Party& party = partyItor->second;
+                Party& party = partyItor.value();
                 auto& members = party.Members;
 
                 // Only a member can leave. erase(end()) is undefined behaviour, and a party can be asked to

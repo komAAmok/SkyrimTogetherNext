@@ -78,9 +78,13 @@ jobs:
           # -A 2 keeps the "note: candidate:" lines gcc prints under an error.
           # They are what makes a "no matching function" diagnosable, and they
           # only reach the outside if they are part of the published summary.
-          errors="$(grep -E -A 2 'error:|fatal error|undefined reference|error [A-Z]+[0-9]+' "$log" | head -200 || true)"
-          if [ -z "$errors" ]; then
-            errors="$(tail -60 "$log")"
+          # ld's own lines are matched too: the undefined symbol or the missing
+          # library is named there, one line above the "collect2: error:".
+          errors="$(grep -E -A 2 'error:|fatal error|undefined reference|error [A-Z]+[0-9]+|/usr/bin/ld: ' "$log" | head -200 || true)"
+          # A link failure can still filter down to that single collect2 line, so
+          # the tail of the log is used whenever the filter found almost nothing.
+          if [ "$(printf '%s\n' "$errors" | grep -c .)" -lt 3 ]; then
+            errors="$(tail -120 "$log")"
           fi
 
           {

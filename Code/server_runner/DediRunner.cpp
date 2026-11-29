@@ -94,10 +94,22 @@ DediRunner::~DediRunner()
 
 bool DediRunner::LoadSettings(int argc, char** argv)
 {
-    // --generate-config [path]: write the default settings and don't start the server
-    if (argc > 1 && std::strcmp(argv[1], kGenerateConfigArg) == 0)
+    // --generate-config [path]: write the default settings and don't start the server.
+    //
+    // The flag is honoured wherever it appears, not only in argv[1]: "--cli
+    // --generate-config" is how a host with no usable display asks for the
+    // console path and a config file in one go, and the mode flag in front must
+    // not turn the request into a server start. An argument that looks like
+    // another flag is not taken as the path.
+    for (int i = 1; i < argc; ++i)
     {
-        const fs::path path = argc > 2 ? fs::path(argv[2]) : fs::current_path() / kConfigPathName / kSettingsFileName;
+        if (argv[i] == nullptr || std::strcmp(argv[i], kGenerateConfigArg) != 0)
+            continue;
+
+        const bool hasPath = i + 1 < argc && argv[i + 1] != nullptr && argv[i + 1][0] != '-';
+        const fs::path path = hasPath
+            ? fs::path(argv[i + 1])
+            : fs::current_path() / kConfigPathName / kSettingsFileName;
         if (path.has_parent_path())
             create_directories(path.parent_path());
         SaveSettingsToIni(m_console, path);

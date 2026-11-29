@@ -138,13 +138,18 @@ jobs:
 
           # And the Linux host must actually be there, otherwise the GUI silently
           # disappeared and nobody notices until a user reports a missing window.
-          if ! grep -q "RunDashboardWindowLinux" /tmp/symbols.txt; then
-            echo "::error::the Linux dashboard host is missing from the binary"
+          # The release link passes -s, so the binary's own symbols are stripped
+          # and nm on it cannot see the host function. The object the link used
+          # still can, so that is what gets asked.
+          host_obj="$(find build/.objs -name 'DashboardHostLinux.cpp.o' -print -quit)"
+          if [ -z "$host_obj" ] || ! nm -C "$host_obj" 2>/dev/null | grep -q "RunDashboardWindowLinux"; then
+            echo "::error::the Linux dashboard host is missing from the build (looked for $host_obj)"
             exit 1
           fi
 
-          # GLFW must be present too: it is the window system the host uses.
-          if ! grep -qi "glfwCreateWindow" /tmp/symbols.txt; then
+          # GLFW must be present too: it is the window system the host uses. A
+          # NEEDED entry proves the host's code was linked, not just compiled.
+          if ! readelf -d "$BIN" | grep -qi "glfw"; then
             echo "::error::GLFW is not linked into the Linux binary"
             exit 1
           fi

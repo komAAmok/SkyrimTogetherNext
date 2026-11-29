@@ -75,7 +75,10 @@ jobs:
             exit 0
           fi
 
-          errors="$(grep -E 'error:|fatal error|undefined reference|error [A-Z]+[0-9]+' "$log" | head -200 || true)"
+          # -A 2 keeps the "note: candidate:" lines gcc prints under an error.
+          # They are what makes a "no matching function" diagnosable, and they
+          # only reach the outside if they are part of the published summary.
+          errors="$(grep -E -A 2 'error:|fatal error|undefined reference|error [A-Z]+[0-9]+' "$log" | head -200 || true)"
           if [ -z "$errors" ]; then
             errors="$(tail -60 "$log")"
           fi
@@ -88,7 +91,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          detail="$(printf '%s\n' "$errors" | head -6 | tr '\n' '|')"
+          detail="$(printf '%s\n' "$errors" | head -10 | tr '\n' '|')"
           echo "::error title=xmake build failed (see the job summary)::${detail}"
           exit 1
 

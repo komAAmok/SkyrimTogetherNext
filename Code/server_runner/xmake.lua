@@ -11,14 +11,16 @@ local function build_runner()
         "../../Libraries/")
     add_headerfiles("**.h")
     -- Everything except the GUI subdirectory, which each platform adds
-    -- explicitly. The three launch-layer files below are excluded here and added
-    -- by the target, because DashboardHost.cpp includes <d3d11.h> and must never
+    -- explicitly, and tests/, which is a binary of its own below - that file
+    -- carries a main() and, globbed in here, was linked next to main.cpp's.
+    -- The four launch-layer files below are excluded here and added by the
+    -- target, because DashboardHost.cpp includes <d3d11.h> and must never
     -- reach a Linux compile:
     --   DediCoreBackend.cpp  portable, added by the target on both platforms
     --   RunnerLaunch.cpp     portable, added by the target on both platforms
     --   DashboardHost.cpp    Windows + D3D11 only, added inside is_plat("windows")
     add_files(
-        "**.cpp|gui/**.cpp|DashboardHost.cpp|DashboardHostLinux.cpp|DediCoreBackend.cpp|RunnerLaunch.cpp")
+        "**.cpp|gui/**.cpp|tests/**.cpp|DashboardHost.cpp|DashboardHostLinux.cpp|DediCoreBackend.cpp|RunnerLaunch.cpp")
     if is_plat("windows") then
         add_files("server_runner.rc")
         -- windowed control panel (pure win32, no extra deps)
@@ -107,3 +109,16 @@ target("SkyrimServerRunner")
             "DashboardHostLinux.cpp")
         add_packages("imgui", "glfw", "opengl")
     end
+
+-- The launch decision's checks. They are kept next to the runner because they
+-- test RunnerLaunch, but they end in a binary of their own: the test file has a
+-- main(), and building it into the runner linked two of them. Nothing here
+-- needs a package - RunnerLaunch.h promises to use std:: only.
+target("RunnerLaunchTest")
+    set_kind("binary")
+    set_group("Tests")
+    add_includedirs(".", "../server_ui/src")
+    add_files(
+        "tests/runner_launch_test.cpp",
+        "RunnerLaunch.cpp",
+        "../server_ui/src/launch/LaunchMode.cpp")

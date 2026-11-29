@@ -2,6 +2,8 @@
 
 #include <TiltedCore/Stl.hpp>
 
+#include <string_view>
+
 // Chat text reaches the other clients through NotifyChatMessageBroadcast, and the
 // server strips HTML-ish tag runs out of it on the way. That used to be
 //
@@ -24,7 +26,10 @@ inline bool IsRegexSpace(const char aChar) noexcept
     return aChar == ' ' || aChar == '\t' || aChar == '\n' || aChar == '\r' || aChar == '\f' || aChar == '\v';
 }
 
-inline TiltedPhoques::String StripHtmlTags(const TiltedPhoques::String& acText)
+// Takes a view rather than a TiltedPhoques::String: the scripting bindings hand
+// over a plain std::string from sol2, which is a different type because of the
+// allocator and would not bind to a TiltedPhoques::String reference.
+inline TiltedPhoques::String StripHtmlTags(const std::string_view acText)
 {
     TiltedPhoques::String result;
     result.reserve(acText.size());
@@ -34,7 +39,7 @@ inline TiltedPhoques::String StripHtmlTags(const TiltedPhoques::String& acText)
     {
         const auto tagStart = acText.find('<', index);
 
-        if (tagStart == TiltedPhoques::String::npos)
+        if (tagStart == std::string_view::npos)
         {
             for (; index < acText.size(); ++index)
                 result += acText[index];
@@ -47,7 +52,7 @@ inline TiltedPhoques::String StripHtmlTags(const TiltedPhoques::String& acText)
         // [^>]+ needs at least one character between the brackets, so "<>" is
         // text rather than an empty tag, and an unterminated '<' is text too.
         const auto tagEnd = acText.find('>', tagStart + 1);
-        if (tagEnd == TiltedPhoques::String::npos || tagEnd == tagStart + 1)
+        if (tagEnd == std::string_view::npos || tagEnd == tagStart + 1)
         {
             result += acText[tagStart];
             index = tagStart + 1;

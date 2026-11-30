@@ -387,7 +387,11 @@ void DebugService::OnDraw() noexcept
                 Vector<ImageSpaceModifierInstance*> modifiers;
                 // The game-data singleton is null before the game data loads;
                 // this is a debug menu, so doing nothing is the right answer.
-                const auto* pTES = TES::Get();
+                //
+                // Not const: GameValueList only offers the mutating begin()/end()
+                // it needs to walk the linked list, so iterating through a
+                // const TES* does not compile. Nothing here writes through it.
+                auto* pTES = TES::Get();
                 if (!pTES)
                     return;
 

@@ -229,7 +229,10 @@ private:
     // under contention and harmless on its own - the next snapshot carries the
     // state - but a number that only ever climbs says the frame loop is losing
     // every packet it tries to send, which used to be invisible.
-    std::atomic<uint64_t> m_droppedPackets{0};
+    //
+    // Mutable because Send() is const: dropping is still the const answer, the
+    // counter is instrumentation on the side and changes nothing a caller sees.
+    mutable std::atomic<uint64_t> m_droppedPackets{0};
 
     // Received messages evicted from m_pendingMessages because the game thread had not
     // drained them in time. Non-zero means the frame loop stalled long enough to fall

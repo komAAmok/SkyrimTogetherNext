@@ -427,7 +427,10 @@ BSTEventResult DiscoveryService::OnEvent(const TESLoadGameEvent*, const EventDis
     // popped up.
     // Without a manager there is no list to compare against, so the vanilla check has
     // nothing to say; staying quiet is what the cell lookup above does too.
-    const auto* pModManager = ModManager::Get();
+    // Not const: IsDefaultModlist walks GameList, which only offers the mutating
+    // begin()/end() it needs for that, so a const ModManager* cannot be read
+    // through here. The list itself is only compared, never changed.
+    auto* pModManager = ModManager::Get();
     if (pModManager && !IsDefaultModlist(pModManager->mods))
         spdlog::info("Mod list is not the default one; this is expected when playing with a modpack");
 

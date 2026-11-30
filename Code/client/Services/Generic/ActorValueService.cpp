@@ -60,8 +60,17 @@ void ActorValueService::CreateActorValuesComponent(const entt::entity aEntity, A
     catch (...)
     {
         Diagnostics::ReportFailure(__FUNCTION__, "ran out of memory in ActorValueService::CreateActorValuesComponent");
-        actorValuesComponent.CurrentActorValues.ActorValuesList.clear();
-        actorValuesComponent.CurrentActorValues.ActorMaxValuesList.clear();
+
+        // Only the map inserts can land here, and by then the component is in the
+        // registry. It has to be left as the empty snapshot the caller already
+        // tolerates, not half-filled, so both maps are cleared. The component is
+        // looked up rather than remembered because it lives outside the try.
+        auto* pActorValues = m_world.try_get<ActorValuesComponent>(aEntity);
+        if (pActorValues)
+        {
+            pActorValues->CurrentActorValues.ActorValuesList.clear();
+            pActorValues->CurrentActorValues.ActorMaxValuesList.clear();
+        }
     }
 }
 

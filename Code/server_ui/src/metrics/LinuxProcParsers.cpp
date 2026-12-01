@@ -88,9 +88,11 @@ bool ParseSelfStat(const char* apData, size_t aLen, uint64_t* apUserTicks, uint6
     uint64_t system = 0;
 
     // Counting the numbers after the state field: ppid is number 1 (stat field
-    // 4) and utime is number 11 (stat field 14), stime number 12 (field 15).
-    // So the loop must run thirteen times to reach stime, not twelve - off by
-    // one here silently reports 0 for both, which is what the test caught.
+    // 4), so utime is number 11 (field 14) and stime number 12 (field 15).
+    // Twelve reads reach stime exactly; the earlier version of this loop read
+    // one fewer and silently reported 0 for both, which is what the test caught.
+    // (The comment used to say "thirteen" - one too many, and a maintainer
+    // trusting it would "fix" correct code into an off-by-one.)
     for (int number = 1; number <= 12; ++number)
     {
         if (!ReadU64(apData, aLen, &index, &value))

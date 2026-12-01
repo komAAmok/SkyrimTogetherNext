@@ -69,6 +69,7 @@ target("SkyrimServerRunner")
         "../server_ui/src/core/**.cpp",
         "../server_ui/src/metrics/**.cpp",
         "../server_ui/src/players/**.cpp",
+        "../server_ui/src/i18n/**.cpp",
         "../server_ui/src/ui/DashboardModel.cpp",
         "../server_ui/src/ui/Sparkline.cpp",
         "DediCoreBackend.cpp",
@@ -101,8 +102,13 @@ target("SkyrimServerRunner")
         add_includedirs("../components/imgui")
         add_files(
             "../server_ui/src/ui/DashboardImGui.cpp",
+            "../server_ui/src/ui/DashboardFonts.cpp",
             "DashboardHost.cpp")
         add_syslinks("d3d11", "dxgi", "d3dcompiler")
+        -- Localization.cpp carries UTF-8 string literals. Without this MSVC
+        -- decodes them with the machine's ANSI code page (GBK on Chinese
+        -- Windows) and the panel shows mojibake instead of 中文.
+        set_encodings("utf-8")
     end
 
     -- Linux dashboard: the same draw layer, hosted by GLFW + OpenGL3 instead of
@@ -112,6 +118,7 @@ target("SkyrimServerRunner")
         add_defines("SERVERUI_DASHBOARD_IMGUI=1")
         add_files(
             "../server_ui/src/ui/DashboardImGui.cpp",
+            "../server_ui/src/ui/DashboardFonts.cpp",
             "DashboardHostLinux.cpp")
         add_packages("imgui", "glfw", "opengl")
     end

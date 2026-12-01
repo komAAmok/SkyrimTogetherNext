@@ -74,6 +74,78 @@ void WriteModuleList()
     }
 }
 
+// Walks the current stack and answers: does the module [aBase, aEnd) appear
+// below the frames of the handler itself?
+//
+// Kept free of C++ objects so the __try stays legal under /EHsc (same reason as
+// SafeReadBytes below): the faulting thread's stack may be corrupt enough that
+// the walk faults, and a second access violation re-entering this handler on the
+// same thread would deadlock on the mutex in VectoredExceptionHandler. A walk
+// that faults, or one too short to have left the handler, returns true - "treat
+// it as ST's own crash", which is what this did before the check existed.
+bool StackWalkFindsModule(const uintptr_t aBase, const uintptr_t aEnd)
+{
+    void* frames[64] = {};
+    WORD count = 0;
+    bool faulted = false;
+
+    __try
+    {
+        count = CaptureStackBackTrace(0, static_cast<DWORD>(sizeof(frames) / sizeof(frames[0])), frames, nullptr);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        faulted = true;
+    }
+
+    if (faulted || count <= 4)
+        return true;
+
+    bool inHandlerFrames = true;
+    for (WORD i = 0; i < count; i++)
+    {
+        const auto address = reinterpret_cast<uintptr_t>(frames[i]);
+        const bool isOurs = address >= aBase && address < aEnd;
+        if (inHandlerFrames && isOurs)
+            continue;
+
+        inHandlerFrames = false;
+        if (isOurs)
+            return true;
+    }
+
+    return false;
+}
+
+// Does THIS module have a frame on the faulting thread's stack?
+//
+// The vectored handler is process wide: it sees an access violation on any
+// thread in the process, including one a third-party mod created with
+// _beginthreadex. Those crashes cannot be recovered from here - the thread is
+// not ours, and returning EXCEPTION_CONTINUE_EXECUTION would just re-run the
+// faulting instruction - but the report can at least say whose code faulted,
+// and the handler can avoid tearing down state the rest of the process is
+// still using.
+//
+// Walked from inside the handler, the stack always starts with the handler
+// itself, so those frames prove nothing: the question is whether this module
+// also appears further out, i.e. whether the fault was reached through ST code.
+bool StackContainsOwnModuleFrame()
+{
+    HMODULE hSelf = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&StackContainsOwnModuleFrame), &hSelf) ||
+        hSelf == nullptr)
+        return true;
+
+    MODULEINFO info{};
+    if (!GetModuleInformation(GetCurrentProcess(), hSelf, &info, sizeof(info)) || info.lpBaseOfDll == nullptr)
+        return true;
+
+    const auto base = reinterpret_cast<uintptr_t>(info.lpBaseOfDll);
+    return StackWalkFindsModule(base, base + info.SizeOfImage);
+}
+
 // Guarded copy so a crash report never faults while reading the crash site.
 // Kept free of C++ objects so the __try stays legal under /EHsc.
 size_t SafeReadBytes(void* apDst, size_t aLen, uintptr_t apAddress)
@@ -329,6 +401,14 @@ void WriteCrashReport(const EXCEPTION_RECORD* apRecord, const CONTEXT* apContext
 
         DescribeAddress("target address", apRecord->ExceptionInformation[1]);
 
+        // The module table belongs to every access violation, not only to the
+        // execute ones. A read/write fault is the common case, and without this
+        // list the addresses in the stack walk cannot be attributed to an image
+        // at all: the log then says "SkyrimSE.exe+0xee2f3a" for the frame inside
+        // the game but nothing about which third-party DLL called into it, which
+        // is exactly the question a crash from a mod thread asks.
+        WriteModuleList();
+
         // An execute fault means the thread jumped somewhere that holds no
         // code, so the faulting address says nothing about who is at fault -
         // the answer is the return address the call pushed, which is still on
@@ -365,7 +445,6 @@ void WriteCrashReport(const EXCEPTION_RECORD* apRecord, const CONTEXT* apContext
             // our own hooks are still in place; if one of them was taken over
             // or never landed, this says which one.
             HookAudit::Verify("a crash just happened");
-            WriteModuleList();
         }
     }
 
@@ -414,6 +493,7 @@ void WriteCrashReport(const EXCEPTION_RECORD* apRecord, const CONTEXT* apContext
 LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
 {
     static int alreadyCrashed = 0;
+    static int foreignCrashes = 0;
     auto retval = EXCEPTION_CONTINUE_SEARCH;
 
     // Serialize 
@@ -421,8 +501,31 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
     const std::lock_guard lock{singleThreaded};
 
     // Check for severe, not continuable and not software-originated exception
-    if (pExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-        alreadyCrashed++ == 0)
+    if (pExceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        return retval;
+
+    // Whether this is ST's own crash or another thread's decides what the
+    // report says, how much of it is worth writing, and what may be shut down.
+    // A vectored handler is process wide, so a mod thread's fault arrives here
+    // too, indistinguishable from ST's until the stack is walked.
+    const bool ownCode = StackContainsOwnModuleFrame();
+
+    // ST reports its own crash once. A foreign thread's crash is reported a few
+    // times at most: mods that probe memory with SEH take access violations as
+    // a matter of course, and a report (or a dump) for each one is noise. A
+    // foreign crash must not consume ST's single report either - without this
+    // split, one handled AV in a third-party thread silenced ST's own crash
+    // reporting for the rest of the session.
+    if (ownCode ? alreadyCrashed++ != 0 : foreignCrashes++ >= 5)
+        return retval;
+
+    // The first foreign crash gets the full treatment - it is the only evidence
+    // if the process dies right after - later ones only the classification,
+    // because the module table and the dump are expensive.
+    const bool fullDetail = ownCode || foreignCrashes == 1;
+
+    // The body below used to sit inside the one-shot `if`; the block keeps its
+    // indentation now that the guard has two forms.
     {
         spdlog::critical (__FUNCTION__ ": crash occurred!"); 
 
@@ -431,7 +534,23 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
                       pExceptionInfo->ExceptionRecord->ExceptionAddress,
                       pExceptionInfo->ExceptionRecord->ExceptionFlags);
 
-        WriteCrashReport(pExceptionInfo->ExceptionRecord, pExceptionInfo->ContextRecord);
+        if (!ownCode)
+        {
+            char faultModule[MAX_PATH + 48];
+            FormatModuleOffset(reinterpret_cast<uintptr_t>(pExceptionInfo->ExceptionRecord->ExceptionAddress),
+                              faultModule);
+            spdlog::critical(__FUNCTION__ ": the faulting thread has no Skyrim Together frame; this is not an ST crash ({})",
+                             faultModule);
+            spdlog::critical(__FUNCTION__ ": ST cannot resume another thread's access violation - the fault would "
+                                           "repeat - so the crash is only reported, never swallowed");
+            spdlog::critical(__FUNCTION__ ": send this log{} to the author of that module, or remove that mod",
+                             fullDetail ? " and the dump" : "");
+        }
+
+        if (fullDetail)
+            WriteCrashReport(pExceptionInfo->ExceptionRecord, pExceptionInfo->ContextRecord);
+        else
+            spdlog::warn(__FUNCTION__ ": repeated foreign access violation, full report skipped (already logged once)");
 
         // A minidump is written on every build, including the one players run.
         //
@@ -446,8 +565,12 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
         //
         // The cost is one file in the game root per crash, and
         // RemovePreviousDump below keeps only the newest.
+        //
+        // Only when the report is a full one: a dump costs a full process walk
+        // and can stall for minutes, so a repeated foreign access violation -
+        // which is usually a mod's own SEH probe, not a crash - never gets one.
         volatile static bool bMiniDump = true;
-        if (bMiniDump)
+        if (bMiniDump && fullDetail)
         {
             HANDLE hDumpFile = INVALID_HANDLE_VALUE;
             bool dumped = false;
@@ -487,8 +610,25 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
                 }
                 else
                 {
+                    // Get the report on disk BEFORE the dump. MiniDumpWriteDump
+                    // walks the whole process and can stall for minutes (or be
+                    // killed by the watchdog) on a process with thousands of
+                    // handles; when that happens the buffer below is lost and
+                    // the log ends in the middle of the stack walk - no
+                    // "coredump created", no "may have failed", nothing. Flush
+                    // first, so the report survives whatever the dump does.
+                    if (auto logger = spdlog::default_logger())
+                        logger->flush();
+
                     // baseline settings from https://stackoverflow.com/a/63123214/5273909
-                    auto dumpSettings = MiniDumpWithDataSegs | MiniDumpWithProcessThreadData | MiniDumpWithHandleData |
+                    //
+                    // MiniDumpWithHandleData was dropped on purpose. It makes
+                    // the writer enumerate and serialize every handle in the
+                    // process - Skyrim with a mod list sits in the thousands -
+                    // which is the documented reason a dump can hang or come
+                    // out as a 0-byte file here. Reading a crash does not need
+                    // the handle table: modules, threads and data segments do.
+                    auto dumpSettings = MiniDumpWithDataSegs | MiniDumpWithProcessThreadData |
                                         MiniDumpWithThreadInfo |
                                         /*
                                         //MiniDumpWithPrivateReadWriteMemory | // this one gens bad dump
@@ -503,9 +643,22 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
                                                (MINIDUMP_TYPE)dumpSettings, (pExceptionInfo) ? &M : NULL, NULL,
                                                NULL) != FALSE;
 
-                    if (!dumped)
+                    // The writer returns TRUE after writing nothing when the
+                    // process ran out of room; the size is the only evidence.
+                    LARGE_INTEGER written{};
+                    const bool haveSize = GetFileSizeEx(hDumpFile, &written) != FALSE;
+                    if (dumped && haveSize && written.QuadPart == 0)
+                    {
+                        dumped = false;
+                        spdlog::critical(__FUNCTION__ ": MiniDumpWriteDump reported success but wrote 0 bytes");
+                    }
+                    else if (!dumped)
                     {
                         spdlog::critical(__FUNCTION__ ": MiniDumpWriteDump failed (error {})", GetLastError());
+                    }
+                    else if (haveSize)
+                    {
+                        spdlog::critical(__FUNCTION__ ": dump is {} bytes", written.QuadPart);
                     }
                 }
             }
@@ -522,6 +675,12 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
                 spdlog::critical(__FUNCTION__ ": coredump created -> flush logs.");
             else
                 spdlog::critical(__FUNCTION__ ": coredump may have failed.");
+
+            // Both lines above must reach the file before the process is torn
+            // down; the sink is buffered and this handler runs on a thread that
+            // may be killed the moment it returns.
+            if (auto logger = spdlog::default_logger())
+                logger->flush();
         }
 
         // Something in STR breaks top-level unhandled exception filters.
@@ -544,7 +703,15 @@ LONG WINAPI VectoredExceptionHandler(PEXCEPTION_POINTERS pExceptionInfo)
             singleThreaded.lock();
         }
 
-        spdlog::shutdown();
+        // spdlog::shutdown() destroys the logger and its sinks. That is fine
+        // when ST itself is going down with the process, and wrong when the
+        // fault was in a mod thread: something may catch that access violation
+        // and keep running, and every other thread still logging would then
+        // write through freed sinks. The report is already flushed above.
+        if (ownCode)
+            spdlog::shutdown();
+        else if (fullDetail)
+            spdlog::critical(__FUNCTION__ ": logger left alive: the process may continue, other threads are still logging");
     }
     return retval;
 }

@@ -33,22 +33,46 @@ bool DediCoreBackend::Initialize()
     // so there is nothing left to do here. Reporting the runner's own validity
     // is the honest answer: a runner that failed to build must not be presented
     // as a started server.
+    //
+    // After Shutdown() the answer is no, always. GameServer::Kill() only raises
+    // m_requestStop, which the next Update() turns into Close(), and nothing
+    // ever clears it - so "re-initialising" would hand back a server that closes
+    // on its next tick. The old code returned IsValid() here, which is true
+    // regardless, so ServerCore's restart path silently declared success while
+    // the server was dead.
+    if (m_shutDown)
+        return false;
+
     return m_runner != nullptr && m_runner->IsValid();
 }
 
-void DediCoreBackend::Update()
+bool DediCoreBackend::Update()
 {
     // ServerCore owns the single tick loop and calls this once per tick, so the
     // TPS the dashboard shows is the rate the server actually ran at. TickOnce()
     // is exactly the body of DediRunner's old loop, which is why there is no
     // second loop anywhere: driving both would tick the simulation twice per
     // frame and desynchronise it.
-    if (m_runner != nullptr)
-        m_runner->TickOnce();
+    //
+    // The result is forwarded, not swallowed: TickOnce() returns false once the
+    // server stops listening (a "quit" console command, a refused mod policy, a
+    // closed transport), and the loop has to hear that to stop publishing
+    // Running.
+    if (m_runner == nullptr)
+        return false;
+
+    return m_runner->TickOnce();
 }
 
 void DediCoreBackend::Shutdown()
 {
+    // Idempotent: ServerCore calls this when the restart fails and again on the
+    // way out, and DediRunner::RequestKill() is not a no-op - it ends in
+    // GameServer::Kill().
+    if (m_shutDown)
+        return;
+
+    m_shutDown = true;
     if (m_runner != nullptr)
         m_runner->RequestKill();
 }
@@ -57,9 +81,15 @@ bool DediCoreBackend::IsListening()
 {
     // A pure query. It must NOT tick: Update() is the only place that advances
     // the simulation, and an extra tick per status poll would double the tick
-    // rate. A runner that exists and is valid is listening; a stop request
-    // surfaces through Update() returning without progress.
-    return m_runner != nullptr && m_runner->IsValid();
+    // rate.
+    //
+    // This used to answer IsValid() - "a runner object exists" - which stays
+    // true after the server has closed itself and after Shutdown(), so a caller
+    // asking "is it up?" was told yes about a dead server. Ask the server.
+    if (m_shutDown || m_runner == nullptr)
+        return false;
+
+    return m_runner->IsListening();
 }
 
 uint32_t DediCoreBackend::PlayerCount()

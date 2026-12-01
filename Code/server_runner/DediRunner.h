@@ -45,6 +45,10 @@ struct DediRunner
     // Returns false once the server has stopped listening.
     bool TickOnce();
 
+    // True while the server actually listens. A pure query: unlike TickOnce()
+    // it never advances the simulation, so it is safe for status polling.
+    bool IsListening();
+
     void StartTerminalIO();
     void RequestKill();
     void HandleConsole(const TiltedPhoques::String& acCommand);

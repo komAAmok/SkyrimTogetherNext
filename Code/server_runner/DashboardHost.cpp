@@ -23,6 +23,7 @@
 #include <imgui_impl_win32.h>
 
 #include "../server_ui/src/ui/DashboardImGui.h"
+#include "../server_ui/src/ui/DashboardFonts.h"
 #include "../server_ui/src/ui/DashboardModel.h"
 
 #include <chrono>
@@ -50,14 +51,23 @@ struct HostState
 
 HostState g_host;
 
-void CreateRenderTarget()
+bool CreateRenderTarget()
 {
     ID3D11Texture2D* pBackBuffer = nullptr;
     if (SUCCEEDED(g_host.swapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer))) && pBackBuffer != nullptr)
     {
-        g_host.device->CreateRenderTargetView(pBackBuffer, nullptr, &g_host.renderTarget);
+        // The result was ignored before, and a resize that fails leaves the
+        // target null while the loop below still presents: ClearRenderTargetView
+        // then gets a null view and the frame is dropped by the runtime with an
+        // invalid-argument error every frame. Report it so the caller can skip
+        // the draw instead of pretending it rendered.
+        const HRESULT hr = g_host.device->CreateRenderTargetView(pBackBuffer, nullptr, &g_host.renderTarget);
         pBackBuffer->Release();
+        if (FAILED(hr))
+            g_host.renderTarget = nullptr;
     }
+
+    return g_host.renderTarget != nullptr;
 }
 
 void CleanupRenderTarget()
@@ -128,10 +138,25 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_SIZE:
         if (g_host.device != nullptr && wParam != SIZE_MINIMIZED)
         {
-            CleanupRenderTarget();
-            g_host.swapChain->ResizeBuffers(0, static_cast<UINT>(LOWORD(lParam)),
-                static_cast<UINT>(HIWORD(lParam)), DXGI_FORMAT_UNKNOWN, 0);
-            CreateRenderTarget();
+            // A zero client area (minimised, or restored before the size is
+            // known) makes ResizeBuffers fail. Resizing to it anyway leaves the
+            // swap chain describing a different size than the window, so skip
+            // the whole block and let the next real WM_SIZE do the work.
+            const UINT width = static_cast<UINT>(LOWORD(lParam));
+            const UINT height = static_cast<UINT>(HIWORD(lParam));
+            if (width != 0 && height != 0)
+            {
+                CleanupRenderTarget();
+                if (FAILED(g_host.swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0)))
+                {
+                    // Buffers still referenced somewhere: the old target is gone
+                    // and the new one cannot be created, so draw nothing until
+                    // the next resize rather than presenting a mismatched pair.
+                    g_host.renderTarget = nullptr;
+                    return 0;
+                }
+                CreateRenderTarget();
+            }
         }
         return 0;
 
@@ -201,6 +226,12 @@ int RunDashboardWindow(serverui::DashboardModel& aModel, const DashboardHostActi
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
+    // Must run before the backend's first NewFrame(): the atlas is built there,
+    // and a font added later never reaches the GPU texture. Returns false when
+    // no CJK font is installed, which only hides 简体中文 from the picker - the
+    // dashboard itself still runs.
+    serverui::ConfigureDashboardFonts();
+
     serverui::ApplyDashboardTheme();
 
     ImGui_ImplWin32_Init(g_host.hwnd);
@@ -257,11 +288,31 @@ int RunDashboardWindow(serverui::DashboardModel& aModel, const DashboardHostActi
 
         ImGui::Render();
 
+        // No render target means the last resize failed (see WM_SIZE). The
+        // ImGui frame still has to be rendered every iteration - NewFrame()
+        // asserts otherwise - but there is nothing to clear or present, and
+        // without the vsync wait the loop would spin. Park for a frame instead.
+        if (g_host.renderTarget == nullptr)
+        {
+            Sleep(16);
+            continue;
+        }
+
         const float clear[4] = {0.055f, 0.063f, 0.078f, 1.0f};
         g_host.context->OMSetRenderTargets(1, &g_host.renderTarget, nullptr);
         g_host.context->ClearRenderTargetView(g_host.renderTarget, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_host.swapChain->Present(1, 0);
+
+        const HRESULT present = g_host.swapChain->Present(1, 0);
+        if (present == DXGI_ERROR_DEVICE_REMOVED || present == DXGI_ERROR_DEVICE_RESET)
+        {
+            // A TDR, a driver update or an RDP session switch took the device
+            // away. Recovering means a new swap chain and re-initialised
+            // backends, none of which belongs in a crash path; presenting a dead
+            // device forever is worse. Leave the loop and let the caller stop
+            // the server and exit.
+            g_host.running = false;
+        }
 
         (void)epoch;
     }

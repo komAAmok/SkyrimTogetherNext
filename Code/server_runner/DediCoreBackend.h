@@ -14,8 +14,10 @@
 // Threading: ServerCore calls every method except the destructor on its own
 // core thread. DediRunner::RunGSThread() is itself a blocking loop, so this
 // adapter does NOT call it - ServerCore owns the tick loop and calls Update(),
-// which forwards to IGameServerInstance::Update(). That is the same call
-// RunGSThread() makes in its loop, so behaviour is preserved.
+// which forwards to DediRunner::TickOnce() (the old loop body verbatim). The
+// bool it returns is TickOnce()'s: false means the server stopped itself
+// (console "quit", a refused mod policy, a closed transport), which ServerCore
+// turns into "leave the loop and publish Stopped" rather than "keep ticking".
 
 #include <memory>
 #include <string>
@@ -44,7 +46,7 @@ public:
 
     // ICoreBackend
     bool Initialize() override;
-    void Update() override;
+    bool Update() override;
     void Shutdown() override;
     bool IsListening() override;
     uint32_t PlayerCount() override;
@@ -54,6 +56,13 @@ public:
 
 private:
     std::unique_ptr<DediRunner> m_runner;
+    // Shutdown() is terminal for this backend. GameServer is a process-wide
+    // singleton whose stop flag is set by Kill() and never cleared, and a second
+    // GameServerInstance cannot be created on top of it, so there is nothing to
+    // re-initialise afterwards. Remembering that makes Shutdown() idempotent
+    // (the core calls it on the restart path and again on the way out) and lets
+    // Initialize() answer "no" instead of claiming a restart that never happens.
+    bool m_shutDown{false};
 };
 
 } // namespace server_runner

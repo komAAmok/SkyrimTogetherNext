@@ -1,5 +1,7 @@
 #include "DashboardModel.h"
 
+#include "../i18n/Localization.h"
+
 #include <cstdio>
 
 namespace serverui
@@ -178,16 +180,16 @@ std::string DashboardModel::UptimeText() const
 
 const char* DashboardModel::StateLabel() const
 {
-    // Mirrors serverui::ToString(RunState) without dragging the core TU into
-    // this model's link line.
+    // Localized rather than mirroring serverui::ToString(RunState): that one
+    // feeds the log and the API, where a stable English token is the contract.
     switch (m_snapshot.state)
     {
-    case RunState::Stopped: return "Stopped";
-    case RunState::Starting: return "Starting";
-    case RunState::Running: return "Running";
-    case RunState::Stopping: return "Stopping";
+    case RunState::Stopped: return l10n::Tr(l10n::Text::StateStopped);
+    case RunState::Starting: return l10n::Tr(l10n::Text::StateStarting);
+    case RunState::Running: return l10n::Tr(l10n::Text::StateRunning);
+    case RunState::Stopping: return l10n::Tr(l10n::Text::StateStopping);
     }
-    return "Unknown";
+    return l10n::Tr(l10n::Text::StateUnknown);
 }
 
 StateColor DashboardModel::StateColorOf() const
@@ -283,7 +285,7 @@ PlayerCell DashboardModel::PlayerCellAt(size_t aIndex) const
     cell.ping = FormatPing(row.pingMs);
     cell.duration = FormatUptime(m_nowMs > row.connectedAtMs ? m_nowMs - row.connectedAtMs : 0);
     cell.isAdmin = row.isAdmin;
-    cell.role = row.isAdmin ? "admin" : "player";
+    cell.role = row.isAdmin ? l10n::Tr(l10n::Text::RoleAdmin) : l10n::Tr(l10n::Text::RolePlayer);
     return cell;
 }
 

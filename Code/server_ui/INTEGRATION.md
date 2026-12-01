@@ -25,15 +25,23 @@ links or behaves identically.
 ## 0.1 Deliberate design points in the wiring
 
 - **One tick loop, not two.** `DediRunner::RunGSThread()` was split into `TickOnce()` so
-  `ServerCore` can drive it. `DediCoreBackend::Update()` calls `TickOnce()`;
-  `IsListening()` is a pure query and must never tick, or every status poll would advance the
-  simulation.
+  `ServerCore` can drive it. `DediCoreBackend::Update()` calls `TickOnce()` and forwards its
+  return value: false means the server stopped on its own (the `quit` console command, a failed
+  mod-policy check, a closed transport), and `ServerCore` then leaves its loop and publishes
+  `Stopped` instead of ticking a dead server. `IsListening()` is a pure query and must never
+  tick, or every status poll would advance the simulation.
+- **`Shutdown()` is one-way.** `GameServer::Kill()` sets `m_requestStop` and nothing ever clears
+  it, and the server is a process-wide singleton, so `DediCoreBackend::Initialize()` returns
+  false once `Shutdown()` has run; `Shutdown()` itself is idempotent because the restart-failure
+  path and the normal teardown both call it.
 - **One server per process.** `RunGuiWithCore()` reads an externally owned `ServerCore` and
   never constructs a `DediRunner`; the legacy `RunGui()` still owns its own runner for builds
   without `SERVERUI_ENABLED`. Using both at once would put two servers on one port.
 - **The dashboard path uses the classic Win32 panel**, not the ImGui one. `RunGuiWithCore` is
   a new window in `ServerGui.cpp` driven by `ServerCore::Snapshot()`. The ImGui dashboard
-  (`src/ui/DashboardImGui.cpp`) is compiled into no target yet.
+  (`src/ui/DashboardImGui.cpp`) is drawn by `Code/server_runner/DashboardHost.cpp` in the
+  `SkyrimServerRunner` target (Windows/D3D11); `DashboardHostLinux.cpp` is the GLFW/OpenGL3
+  counterpart in the same target on Linux.
 - **`--generate-config` and settings failures** land in the `!IsValid()` branch and exit
   without opening a window.
 

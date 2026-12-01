@@ -3,6 +3,7 @@
 #include <PlayerCharacter.h>
 #include <Forms/BGSHeadPart.h>
 #include <Forms/TESNPC.h>
+#include <Forms/TESRace.h>
 
 #include <Games/IFormFactory.h>
 
@@ -123,12 +124,79 @@ uint32_t TESForm::GetChangeFlags() const noexcept
     return changeFlags.flags;
 }
 
+namespace
+{
+    // The engine picks between an NPC's own head-part list and its race's on the count
+    // alone: SkyrimSE.exe+0x388480 reads numHeadParts (offset 0x240) and only falls back
+    // to TESRace::faceRelatedData[sex]->headParts when it is zero. When it is not zero,
+    // the copy that follows (+0x38b040) takes the own list as it stands, and the builder
+    // downstream (+0x3d2600) drops a slot whose pointer is null without a word. A list
+    // that arrived from the wire only half resolved therefore draws the parts that
+    // resolved and nothing besides, and the engine never looks at the race again.
+    //
+    // That is where a custom race parts company with a vanilla one. A vanilla head part
+    // is a Skyrim.esm record every client has; a custom race's head parts are records of
+    // its own plugin, and a race that declares its head list as an overlay
+    // (RACE_DATA::Flag::kOverlayHeadPartList, 1 << 26) keeps the base head on the race
+    // and carries only the extra parts in the actor's record. Either way this ends with
+    // a count above zero and no face part in it, which is no head at all.
+    //
+    // Compacting the unresolved entries out answers the first case. If the remainder
+    // holds no face part (BGSHeadPart::HeadPartType::kFace, 1) the second one is in play,
+    // and the count is cleared so the engine reads the race's list - the list the head is
+    // drawn from in single player. The array is left where it is: the form owns it and
+    // frees it with itself, so this only ever rearranges pointers it already has.
+    void RepairWireHeadParts(TESNPC& aNpc) noexcept
+    {
+        if (!aNpc.headparts || aNpc.headpartsCount == 0)
+            return;
+
+        const uint32_t cReceived = aNpc.headpartsCount;
+
+        uint32_t kept = 0;
+        bool hasFacePart = false;
+
+        for (uint32_t i = 0; i < cReceived; ++i)
+        {
+            BGSHeadPart* pPart = aNpc.headparts[i];
+            if (!pPart)
+                continue;
+
+            hasFacePart = hasFacePart || pPart->type == 1;
+            aNpc.headparts[kept++] = pPart;
+        }
+
+        if (kept != cReceived)
+        {
+            spdlog::warn("NPC {:X}: {} of {} head part(s) from the appearance buffer did not resolve on this client", aNpc.formID, cReceived - kept, cReceived);
+            aNpc.headpartsCount = static_cast<uint8_t>(kept);
+        }
+
+        if (hasFacePart)
+            return;
+
+        // Zero is not "no head parts" to the engine: it is the switch to the race's own
+        // list, which is the only list left that can draw a head for this actor.
+        spdlog::warn("NPC {:X}: none of the {} head part(s) received for race {:X} is a face part, falling back to the race's head part list",
+                     aNpc.formID,
+                     kept,
+                     aNpc.raceForm.race ? aNpc.raceForm.race->formID : 0);
+
+        aNpc.headpartsCount = 0;
+    }
+}
+
 TESNPC* TESNPC::Create(const String& acBuffer, const uint32_t aChangeFlags) noexcept
 {
     auto pNpc = IFormFactory::Create<TESNPC>();
 
     pNpc->Initialize();
     pNpc->Deserialize(acBuffer, aChangeFlags);
+
+    // Before anything else looks at this actor's appearance: a head-part list that
+    // cannot draw a head has to be handed back to the engine in a shape it understands,
+    // see RepairWireHeadParts.
+    RepairWireHeadParts(*pNpc);
 
     // This forces facegen for some reason
     pNpc->originalRace = nullptr;

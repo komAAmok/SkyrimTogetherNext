@@ -2,6 +2,8 @@
 
 #include <atomic>
 
+#include <spdlog/common.h>
+
 #include <Structs/AnimationGraphDescriptorManager.h>
 #include <Structs/Skyrim/AnimationGraphDescriptor_Master_Behavior.h>
 #include <Structs/Skyrim/AnimationGraphDescriptor_BHR_Master.h>
@@ -76,12 +78,15 @@ private:
         TiltedPhoques::Map<TiltedPhoques::String, uint32_t>& acReverseMap,
         TiltedPhoques::Set<uint32_t>& aBoolVars,
         TiltedPhoques::Set<uint32_t>& aFloatVars,
-        TiltedPhoques::Set<uint32_t>& aIntVars);
+        TiltedPhoques::Set<uint32_t>& aIntVars,
+        spdlog::level::level_enum aLogLevel);
 
     const TiltedPhoques::Vector<TiltedPhoques::String> TokenizeBehaviorSig(const TiltedPhoques::String& acSignature) const;
+    // Every matched replacer contributes to the descriptor: a behavior can carry
+    // several animals' state machines at once, and all of them are wanted.
     const AnimationGraphDescriptor* ConstructModdedDescriptor(
         const uint64_t acNewHash,
-        const Replacer& acReplacer,
+        const TiltedPhoques::Vector<const Replacer*>& acReplacers,
         TiltedPhoques::Map<TiltedPhoques::String, uint32_t>& acReverseMap);
 
     TiltedPhoques::Vector<std::filesystem::path> LoadDirs(const std::filesystem::path& acPath);

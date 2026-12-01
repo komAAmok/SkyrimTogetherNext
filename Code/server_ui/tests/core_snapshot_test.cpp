@@ -61,11 +61,12 @@ struct FakeBackend final : ICoreBackend
         return true;
     }
 
-    void Update() override
+    bool Update() override
     {
         updates.fetch_add(1);
         if (!sawCoreThread.exchange(true))
             coreThread.store(std::this_thread::get_id());
+        return true;
     }
 
     void Shutdown() override { shutDown.store(true); }
@@ -119,9 +120,22 @@ struct FakeBackend final : ICoreBackend
 struct FailingBackend final : ICoreBackend
 {
     bool Initialize() override { return false; }
-    void Update() override {}
+    bool Update() override { return true; }
     void Shutdown() override {}
     bool IsListening() override { return false; }
+    uint32_t PlayerCount() override { return 0; }
+};
+
+// A backend that keeps running for a few ticks and then reports that it stopped
+// by itself - what a "quit" typed into the dashboard console does.
+struct SelfStoppingBackend final : ICoreBackend
+{
+    std::atomic<int> ticks{0};
+
+    bool Initialize() override { return true; }
+    bool Update() override { return ticks.fetch_add(1) < 3; }
+    void Shutdown() override {}
+    bool IsListening() override { return true; }
     uint32_t PlayerCount() override { return 0; }
 };
 
@@ -449,6 +463,31 @@ void TestDestructorJoins()
     Check(raw->shutDown.load(), "destructor shut the backend down");
     std::printf("  destructor joined without an explicit RequestStop: ok\n");
 }
+// A backend that stops on its own has to bring the core down with it. The bug
+// this guards against is not a crash but a lie: the loop kept ticking a closed
+// server and kept publishing Running with a normal tick rate, so the operator
+// saw a healthy panel over a server that had already quit.
+void TestBackendStopsItself()
+{
+    auto backend = std::make_unique<SelfStoppingBackend>();
+    auto* raw = backend.get();
+    ServerCore core(MakeConfig(), std::move(backend));
+
+    Check(core.Start(), "Start() succeeds for a self-stopping backend");
+
+    Check(WaitFor([&] { return core.State() == RunState::Stopped; }, std::chrono::seconds(5)),
+        "a backend that stops on its own brings the core to Stopped");
+    Check(core.Snapshot().state == RunState::Stopped, "the last published snapshot says Stopped");
+    Check(!core.IsRunning(), "IsRunning() false once the backend stopped");
+
+    // The 4th Update() is the one that returned false; the loop must not have
+    // ignored it and kept calling.
+    Check(raw->ticks.load() >= 4, "the loop stopped when the backend said so");
+
+    core.RequestStop();
+    Check(core.State() == RunState::Stopped, "RequestStop after a self-stop is a no-op");
+}
+
 } // namespace
 
 int main()
@@ -464,6 +503,7 @@ int main()
     TestDoubleStart();
     TestStopBeforeStart();
     TestDestructorJoins();
+    TestBackendStopsItself();
 
     if (g_failures != 0)
     {

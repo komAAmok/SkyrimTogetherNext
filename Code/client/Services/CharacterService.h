@@ -106,6 +106,8 @@ private:
     void RunLocalUpdates() const noexcept;
     void RunRemoteUpdates() noexcept;
     void UpdateRemoteFaceGenWindow() noexcept;
+    void UpdateRemoteFaceGenWatch() noexcept;
+    void ReportWireActorAppearance(Actor* apActor, const char* acReason) noexcept;
     void SetRemoteFaceGenForce(bool aForce) const noexcept;
     void RunFactionsUpdates() const noexcept;
     void RunSpawnUpdates() const noexcept;

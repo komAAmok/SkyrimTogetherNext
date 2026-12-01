@@ -152,7 +152,14 @@ struct ICoreBackend
     virtual ~ICoreBackend() = default;
 
     virtual bool Initialize() = 0;
-    virtual void Update() = 0;
+
+    // Advances the backend by one tick. Returns false when the backend has
+    // stopped by itself - a console "quit", a mod-policy refusal, a transport
+    // that closed - so the loop can wind down and publish Stopped. Ignoring the
+    // answer leaves a dead server displayed as Running, with a healthy-looking
+    // tick rate, until the process exits.
+    virtual bool Update() = 0;
+
     virtual void Shutdown() = 0;
     virtual bool IsListening() = 0;
     virtual uint32_t PlayerCount() = 0;

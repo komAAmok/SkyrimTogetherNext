@@ -10,15 +10,18 @@
 -- .cpp placed under Code/server_runner/ is compiled into the shipping runner.
 -- A redesign cannot be landed there without risking the live server binary.
 
--- Every pure source file. DashboardImGui.cpp is excluded: it is the only file
--- that includes <imgui.h>, which is an xmake package rather than vendored code,
--- so it must not be pulled into the headless/verifiable targets.
+-- Every pure source file. DashboardImGui.cpp and DashboardFonts.cpp are
+-- excluded: they are the only files that include <imgui.h>, which is an xmake
+-- package rather than vendored code, so they must not be pulled into the
+-- headless/verifiable targets. The i18n module is pure (std:: only) and is
+-- linked by every target, tests included.
 local kPureSources = {
     "src/log/**.cpp",
     "src/launch/**.cpp",
     "src/core/**.cpp",
     "src/metrics/**.cpp",
     "src/players/**.cpp",
+    "src/i18n/**.cpp",
     "src/ui/DashboardModel.cpp",
     "src/ui/Sparkline.cpp",
 }
@@ -35,6 +38,7 @@ local kTests = {
     "dashboard_model_test",
     "sparkline_test",
     "linux_proc_test",
+    "localization_test",
 }
 
 for _, name in ipairs(kTests) do
@@ -47,6 +51,9 @@ for _, name in ipairs(kTests) do
         add_files("tests/" .. name .. ".cpp")
         if is_plat("windows") then
             add_syslinks("kernel32", "user32", "psapi", "iphlpapi")
+            -- src/i18n/Localization.cpp is UTF-8; MSVC would otherwise decode
+            -- the Chinese literals with the ANSI code page.
+            set_encodings("utf-8")
         end
 end
 
@@ -58,12 +65,13 @@ target("ServerUiDashboard")
     set_languages("cxx20")
     add_includedirs("src", "../components/imgui")
     add_files(kPureSources)
-    add_files("src/ui/DashboardImGui.cpp")
+    add_files("src/ui/DashboardImGui.cpp", "src/ui/DashboardFonts.cpp")
     add_files("../components/imgui/imgui_impl_win32.cpp")
     add_files("../components/imgui/imgui_impl_dx11.cpp")
     add_packages("imgui")
     if is_plat("windows") then
         add_syslinks("kernel32", "user32", "gdi32", "d3d11", "dxgi", "d3dcompiler")
+        set_encodings("utf-8")
         -- no console window in GUI mode; ConsoleHost allocates one on demand.
         -- /ENTRY:mainCRTStartup is REQUIRED: /SUBSYSTEM:WINDOWS otherwise
         -- defaults to WinMainCRTStartup and this codebase has a plain int main.

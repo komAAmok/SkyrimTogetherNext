@@ -239,6 +239,13 @@ void DediRunner::PrintExecutorArrowHack()
     // fmt::print(">>>");
 }
 
+bool DediRunner::IsListening()
+{
+    // The same predicate TickOnce() opens with, minus the tick. Kept here rather
+    // than in the adapter so it cannot drift from what TickOnce() checks.
+    return m_pServerInstance != nullptr && m_pServerInstance->IsListening();
+}
+
 bool DediRunner::TickOnce()
 {
     if (m_pServerInstance == nullptr || !m_pServerInstance->IsListening())

@@ -22,8 +22,11 @@
 // If you find yourself computing something here, it belongs in the model.
 
 #include "DashboardImGui.h"
+#include "DashboardFonts.h"
 
 #include <imgui.h>
+
+#include "../i18n/Localization.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -161,47 +164,76 @@ void DrawStatusBar(DashboardModel& aModel, const DashboardActions& acActions)
     ImGui::SameLine();
     ImGui::TextColored(kTextDim, "|");
     ImGui::SameLine();
-    ImGui::TextColored(kTextDim, "Uptime");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::Uptime));
     ImGui::SameLine();
     ImGui::TextUnformatted(aModel.UptimeText().c_str());
 
     ImGui::SameLine();
     ImGui::TextColored(kTextDim, "|");
     ImGui::SameLine();
-    ImGui::TextColored(kTextDim, "Port");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::Port));
     ImGui::SameLine();
     ImGui::TextUnformatted(aModel.PortText().c_str());
 
     ImGui::SameLine();
     ImGui::TextColored(kTextDim, "|");
     ImGui::SameLine();
-    ImGui::TextColored(kTextDim, "Players");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::Players));
     ImGui::SameLine();
     ImGui::TextUnformatted(aModel.PlayerCountText().c_str());
 
-    // Buttons, right-aligned.
-    const float buttonsWidth = 380.0f;
+    // Language picker, then the buttons; both right-aligned as one group so the
+    // three buttons keep their order whichever language is active.
+    constexpr float kRightGroupWidth = 520.0f;
+    constexpr float kLanguageWidth = 124.0f;
     const float available = ImGui::GetContentRegionAvail().x;
-    if (available > buttonsWidth)
-        ImGui::SameLine(ImGui::GetCursorPosX() + available - buttonsWidth);
+    if (available > kRightGroupWidth)
+        ImGui::SameLine(ImGui::GetCursorPosX() + available - kRightGroupWidth);
+
+    // The label is localized, so the combo's ImGui ID follows the selection. That
+    // is fine - one language is live at a time - and keeps the control readable.
+    ImGui::SetNextItemWidth(kLanguageWidth);
+    const l10n::Language currentLanguage = l10n::Current();
+    if (ImGui::BeginCombo("##language", l10n::LanguageName(currentLanguage)))
+    {
+        for (size_t i = 0; i < l10n::LanguageCount(); ++i)
+        {
+            const l10n::Language candidate = l10n::LanguageAt(i);
+
+            // Never offer a language the font atlas cannot draw: on a host with
+            // no CJK font the label would come out as boxes, which reads as a
+            // broken panel rather than as a missing font.
+            if (candidate == l10n::Language::ChineseSimplified && !DashboardFontSupportsChinese())
+                continue;
+
+            const bool selected = candidate == currentLanguage;
+            if (ImGui::Selectable(l10n::LanguageName(candidate), selected))
+                l10n::SetLanguage(candidate);
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::SameLine();
 
     ImGui::PushStyleColor(ImGuiCol_Button, kAccentDim);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccent);
     const bool running = aModel.Snapshot().state == RunState::Running;
     ImGui::BeginDisabled(running);
-    if (ImGui::Button("Start", ImVec2(90.0f, 0.0f)) && acActions.start)
+    if (ImGui::Button(l10n::Tr(l10n::Text::Start), ImVec2(90.0f, 0.0f)) && acActions.start)
         acActions.start();
     ImGui::EndDisabled();
 
     ImGui::SameLine();
-    if (ImGui::Button("Restart", ImVec2(90.0f, 0.0f)) && acActions.restart)
+    if (ImGui::Button(l10n::Tr(l10n::Text::Restart), ImVec2(90.0f, 0.0f)) && acActions.restart)
         acActions.restart();
     ImGui::PopStyleColor(2);
 
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.26f, 0.26f, 1.0f));
-    if (ImGui::Button("Graceful Shutdown", ImVec2(160.0f, 0.0f)) && acActions.gracefulShutdown)
+    if (ImGui::Button(l10n::Tr(l10n::Text::GracefulShutdown), ImVec2(160.0f, 0.0f)) && acActions.gracefulShutdown)
         acActions.gracefulShutdown();
     ImGui::PopStyleColor(2);
 
@@ -223,7 +255,7 @@ void DrawMetricsPanel(DashboardModel& aModel)
 
     // TPS + frame time, each with its own curve.
     ImGui::BeginGroup();
-    label("TPS");
+    label(l10n::Tr(l10n::Text::Tps));
     ImGui::TextUnformatted(aModel.TpsText().c_str());
     DrawSparkline(aModel.TpsHistory(), ImVec2(sparkWidth, 28.0f),
         ImGui::GetColorU32(kAccent));
@@ -231,7 +263,7 @@ void DrawMetricsPanel(DashboardModel& aModel)
 
     ImGui::SameLine(0.0f, 12.0f);
     ImGui::BeginGroup();
-    label("Frame time");
+    label(l10n::Tr(l10n::Text::FrameTime));
     ImGui::TextUnformatted(aModel.FrameTimeText().c_str());
     DrawSparkline(aModel.FrameTimeHistory(), ImVec2(sparkWidth, 28.0f),
         ImGui::GetColorU32(ImVec4(0.949f, 0.706f, 0.286f, 1.0f)));
@@ -239,31 +271,38 @@ void DrawMetricsPanel(DashboardModel& aModel)
 
     ImGui::SameLine(0.0f, 12.0f);
     ImGui::BeginGroup();
-    label("CPU");
+    label(l10n::Tr(l10n::Text::Cpu));
     ImGui::TextUnformatted(aModel.CpuText().c_str());
     ImGui::Dummy(ImVec2(sparkWidth, 28.0f));
     ImGui::EndGroup();
 
     ImGui::SameLine(0.0f, 12.0f);
     ImGui::BeginGroup();
-    label("RAM (RSS)");
+    label(l10n::Tr(l10n::Text::RamRss));
     ImGui::TextUnformatted(aModel.MemText().c_str());
     ImGui::Dummy(ImVec2(sparkWidth, 28.0f));
     ImGui::EndGroup();
 
     ImGui::SameLine(0.0f, 12.0f);
     ImGui::BeginGroup();
-    label("Net in / out");
+    label(l10n::Tr(l10n::Text::NetInOut));
     ImGui::Text("%s / %s", aModel.NetInText().c_str(), aModel.NetOutText().c_str());
     ImGui::Dummy(ImVec2(sparkWidth, 28.0f));
     ImGui::EndGroup();
 
     ImGui::SameLine(0.0f, 12.0f);
     ImGui::BeginGroup();
-    label("Packets/s");
+    label(l10n::Tr(l10n::Text::PacketsPerSec));
     ImGui::TextUnformatted(aModel.PacketsPerSecText().c_str());
-    ImGui::TextColored(kTextDim, "in %s  out %s", aModel.PacketsInText().c_str(),
-        aModel.PacketsOutText().c_str());
+    {
+        // The translated pattern decides the word order ("in x out y" against
+        // "入 x 出 y"), so it goes through snprintf rather than being glued
+        // together here; the result is then passed as data, never as a format.
+        char line[128]{};
+        std::snprintf(line, sizeof(line), l10n::Tr(l10n::Text::PacketsInOutFormat),
+            aModel.PacketsInText().c_str(), aModel.PacketsOutText().c_str());
+        ImGui::TextColored(kTextDim, "%s", line);
+    }
     ImGui::EndGroup();
 
     EndPanel();
@@ -273,7 +312,7 @@ void DrawPlayerTable(DashboardModel& aModel, const DashboardActions& acActions, 
 {
     BeginPanel("##players", aHeight);
 
-    ImGui::TextColored(kTextDim, "Connections");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::Connections));
     ImGui::SameLine();
     ImGui::Text("(%zu)", aModel.PlayerCount());
 
@@ -283,12 +322,12 @@ void DrawPlayerTable(DashboardModel& aModel, const DashboardActions& acActions, 
     if (ImGui::BeginTable("##playertable", 6, kFlags))
     {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 50.0f);
-        ImGui::TableSetupColumn("Username");
-        ImGui::TableSetupColumn("Ping", ImGuiTableColumnFlags_WidthFixed, 70.0f);
-        ImGui::TableSetupColumn("Endpoint", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-        ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-        ImGui::TableSetupColumn("Connected", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnId), ImGuiTableColumnFlags_WidthFixed, 50.0f);
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnUsername));
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnPing), ImGuiTableColumnFlags_WidthFixed, 70.0f);
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnEndpoint), ImGuiTableColumnFlags_WidthFixed, 150.0f);
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnState), ImGuiTableColumnFlags_WidthFixed, 80.0f);
+        ImGui::TableSetupColumn(l10n::Tr(l10n::Text::ColumnConnected), ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableHeadersRow();
 
         for (size_t i = 0; i < aModel.PlayerCount(); ++i)
@@ -325,11 +364,11 @@ void DrawPlayerTable(DashboardModel& aModel, const DashboardActions& acActions, 
             {
                 ImGui::TextColored(kTextDim, "%s", cell.username.c_str());
                 ImGui::Separator();
-                if (ImGui::MenuItem("Kick") && acActions.kickPlayer)
+                if (ImGui::MenuItem(l10n::Tr(l10n::Text::Kick)) && acActions.kickPlayer)
                     acActions.kickPlayer(cell.playerId);
-                if (ImGui::MenuItem("Ban") && acActions.banPlayer)
+                if (ImGui::MenuItem(l10n::Tr(l10n::Text::Ban)) && acActions.banPlayer)
                     acActions.banPlayer(cell.playerId);
-                if (ImGui::MenuItem("Send DM") && acActions.sendDirectMessage)
+                if (ImGui::MenuItem(l10n::Tr(l10n::Text::SendDirectMessage)) && acActions.sendDirectMessage)
                     acActions.sendDirectMessage(cell.playerId);
                 ImGui::EndPopup();
             }
@@ -348,12 +387,12 @@ void DrawConsole(DashboardModel& aModel, const DashboardActions& acActions, floa
     BeginPanel("##console", aHeight);
 
     // --- filter row -------------------------------------------------------
-    ImGui::TextColored(kTextDim, "Filter");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::Filter));
     ImGui::SameLine();
 
     static char keyword[128] = "";
     ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::InputTextWithHint("##keyword", "search...", keyword, sizeof(keyword)))
+    if (ImGui::InputTextWithHint("##keyword", l10n::Tr(l10n::Text::SearchHint), keyword, sizeof(keyword)))
         aModel.SetLogKeyword(keyword);
     ImGui::SameLine();
 
@@ -384,19 +423,25 @@ void DrawConsole(DashboardModel& aModel, const DashboardActions& acActions, floa
 
     ImGui::SameLine();
     bool autoScroll = aModel.LogAutoScroll();
-    if (ImGui::Checkbox("Auto-scroll", &autoScroll))
+    if (ImGui::Checkbox(l10n::Tr(l10n::Text::AutoScroll), &autoScroll))
         aModel.SetLogAutoScroll(autoScroll);
 
     ImGui::SameLine();
-    if (ImGui::Button("Export"))
+    if (ImGui::Button(l10n::Tr(l10n::Text::Export)))
     {
         const std::string path = "server_log_export.txt";
         aModel.ExportLog(path, true);
     }
 
     ImGui::SameLine();
-    ImGui::TextColored(kTextDim, "%zu / %zu rows", aModel.LogRowCount(),
-        aModel.LogStoredCount());
+    // The row counter is a width-heavy line, so it is drawn after the controls
+    // and takes the localized pattern with the counts as data.
+    {
+        char rows[64]{};
+        std::snprintf(rows, sizeof(rows), l10n::Tr(l10n::Text::RowsFormat), aModel.LogRowCount(),
+            aModel.LogStoredCount());
+        ImGui::TextColored(kTextDim, "%s", rows);
+    }
 
     // --- virtualised log list --------------------------------------------
     // The viewport height in rows is measured from the child region, so the
@@ -461,7 +506,7 @@ void DrawConsole(DashboardModel& aModel, const DashboardActions& acActions, floa
     static char command[512] = "";
     ImGui::PushStyleColor(ImGuiCol_FrameBg, kPanelAlt);
     ImGui::SetNextItemWidth(-90.0f);
-    const bool submitted = ImGui::InputTextWithHint("##command", "enter a command, Up/Down for history",
+    const bool submitted = ImGui::InputTextWithHint("##command", l10n::Tr(l10n::Text::CommandHint),
         command, sizeof(command), ImGuiInputTextFlags_EnterReturnsTrue |
             ImGuiInputTextFlags_CallbackHistory,
         // History callback: the model owns the cursor, this only reads it.
@@ -486,7 +531,7 @@ void DrawConsole(DashboardModel& aModel, const DashboardActions& acActions, floa
     ImGui::PopStyleColor();
 
     ImGui::SameLine();
-    if (ImGui::Button("Send", ImVec2(80.0f, 0.0f)) || submitted)
+    if (ImGui::Button(l10n::Tr(l10n::Text::Send), ImVec2(80.0f, 0.0f)) || submitted)
     {
         const std::string line = aModel.SubmitCommand(command);
         if (!line.empty() && acActions.submitCommand)
@@ -515,23 +560,23 @@ void DrawSettingsBody(DashboardModel& aModel, const DashboardActions& acActions)
         initialised = true;
     }
 
-    ImGui::TextColored(kTextDim, "Dedicated server settings");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::SettingsTitle));
     ImGui::Separator();
 
     ImGui::SetNextItemWidth(120.0f);
-    ImGui::InputInt("Port", &port);
+    ImGui::InputInt(l10n::Tr(l10n::Text::PortLabel), &port);
     port = std::clamp(port, 1, 65535);
 
     ImGui::SetNextItemWidth(120.0f);
-    ImGui::InputInt("Max players", &maxPlayers);
+    ImGui::InputInt(l10n::Tr(l10n::Text::MaxPlayersLabel), &maxPlayers);
     maxPlayers = std::clamp(maxPlayers, 1, 512);
 
     ImGui::SetNextItemWidth(120.0f);
-    ImGui::InputInt("Tick rate", &tickRate);
+    ImGui::InputInt(l10n::Tr(l10n::Text::TickRateLabel), &tickRate);
     tickRate = std::clamp(tickRate, 1, 240);
 
     ImGui::SetNextItemWidth(120.0f);
-    if (ImGui::BeginCombo("Log level", LevelComboLabel(static_cast<LogLevel>(logLevel))))
+    if (ImGui::BeginCombo(l10n::Tr(l10n::Text::LogLevelLabel), LevelComboLabel(static_cast<LogLevel>(logLevel))))
     {
         for (int i = 0; i < 6; ++i)
         {
@@ -546,14 +591,14 @@ void DrawSettingsBody(DashboardModel& aModel, const DashboardActions& acActions)
     }
 
     ImGui::Separator();
-    if (ImGui::Button("Apply", ImVec2(100.0f, 0.0f)) && acActions.applySettings)
+    if (ImGui::Button(l10n::Tr(l10n::Text::Apply), ImVec2(100.0f, 0.0f)) && acActions.applySettings)
     {
         acActions.applySettings(static_cast<uint16_t>(port), static_cast<uint32_t>(maxPlayers),
             static_cast<uint32_t>(tickRate), static_cast<LogLevel>(logLevel));
     }
 
     ImGui::SameLine();
-    ImGui::TextColored(kTextDim, "Port and tick rate need a restart; the core rejects what it cannot apply live.");
+    ImGui::TextColored(kTextDim, "%s", l10n::Tr(l10n::Text::SettingsHint));
 }
 
 } // namespace
@@ -639,6 +684,11 @@ bool DrawDashboard(DashboardModel& aModel, const DashboardActions& acActions,
     (void)aClientWidth;
     (void)aClientHeight;
 
+    // Resolves the saved/OS/override language on the first frame; every Tr()
+    // below depends on it, and the first frame is already past the point where
+    // the host built the font atlas.
+    l10n::EnsureInitialized();
+
     // Refresh before reading. The model is owned by the UI thread; doing this
     // anywhere else would race with the drawing below.
     if (acActions.beforeFrame)
@@ -673,7 +723,9 @@ bool DrawDashboard(DashboardModel& aModel, const DashboardActions& acActions,
 
 void DrawConfigPanel(DashboardModel& aModel, const DashboardActions& acActions)
 {
-    ImGui::Begin("Configuration");
+    // Unused by both hosts today (the settings body is not reachable from the
+    // dashboard), kept translated so it stays correct when it is wired up.
+    ImGui::Begin(l10n::Tr(l10n::Text::ConfigurationWindow));
     DrawSettingsBody(aModel, acActions);
     ImGui::End();
 }

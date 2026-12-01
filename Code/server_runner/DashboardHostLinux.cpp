@@ -20,6 +20,7 @@
 #include <backends/imgui_impl_opengl3.h>
 
 #include "../server_ui/src/ui/DashboardImGui.h"
+#include "../server_ui/src/ui/DashboardFonts.h"
 #include "../server_ui/src/ui/DashboardModel.h"
 
 #include <cstdio>
@@ -126,6 +127,10 @@ int RunDashboardWindowLinux(serverui::DashboardModel& aModel, const DashboardHos
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    // Before the backend's first NewFrame(): that call builds the atlas and
+    // uploads it. A host without any CJK font still runs, in English.
+    serverui::ConfigureDashboardFonts();
 
     serverui::ApplyDashboardTheme();
 

@@ -6,6 +6,7 @@
 // DashboardImGui.cpp is left with nothing to decide.
 
 #include "../src/ui/DashboardModel.h"
+#include "../src/i18n/Localization.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -584,6 +585,12 @@ void TestSparklineWiring()
 
 int main()
 {
+    // StateLabel() and PlayerCell::role are localized now. Pin English so the
+    // string assertions below mean the same thing on a Chinese workstation, and
+    // pass aPersist = false so running the tests never rewrites the operator's
+    // saved language.
+    serverui::l10n::SetLanguage(serverui::l10n::Language::English, false);
+
     TestVirtualRange();
     TestAutoScroll();
     TestPingUnknown();

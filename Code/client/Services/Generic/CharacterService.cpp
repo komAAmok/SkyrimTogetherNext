@@ -11,6 +11,9 @@
 #include <Games/Misc/SubtitleManager.h>
 
 #include <Forms/TESNPC.h>
+#include <Forms/TESRace.h>
+#include <Forms/BGSHeadPart.h>
+#include <Games/Skyrim/NetImmerse/BSFaceGenNiNode.h>
 #include <Interface/UI.h>
 #include <Forms/TESQuest.h>
 
@@ -116,7 +119,7 @@ CharacterService::CharacterService(World& aWorld, entt::dispatcher& aDispatcher,
 
 void CharacterService::DeleteRemoteEntityComponents(entt::entity aEntity) const noexcept
 {
-    m_world.remove<FaceGenComponent, InterpolationComponent, RemoteAnimationComponent, RemoteComponent, CacheComponent, WaitingFor3D, PlayerComponent>(aEntity);
+    m_world.remove<FaceGenComponent, InterpolationComponent, RemoteAnimationComponent, RemoteComponent, CacheComponent, WaitingFor3D, RemoteFaceGenWatch, PlayerComponent>(aEntity);
 }
 
 void CharacterService::DeclineOwnership(const uint32_t aServerId, const uint32_t aOwnershipEpoch) const noexcept
@@ -348,6 +351,7 @@ void CharacterService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
     RunLocalUpdates();
     RunFactionsUpdates();
     RunRemoteUpdates();
+    UpdateRemoteFaceGenWatch();
     RunExperienceUpdates();
     ApplyCachedWeaponDraws(acUpdateEvent);
     ProcessLeveledConforms();
@@ -2497,6 +2501,150 @@ void CharacterService::UpdateRemoteFaceGenWindow() noexcept
     SetRemoteFaceGenForce(needsRuntimeFaceGen);
 }
 
+void CharacterService::UpdateRemoteFaceGenWatch() noexcept
+{
+    // A remote actor whose base came out of the appearance buffer can only have a head
+    // the engine generates while it attaches that head to the body, and the attach pass
+    // reads the 3D's ready byte before it ever reaches the face decision:
+    // SkyrimSE.exe+0x650df0 returns on its first instruction while that byte is clear.
+    // The single request RunRemoteUpdates makes on the tick the body appears can
+    // therefore land in a frame the pass drops, and nothing asks again - the window that
+    // holds the preprocessed-head flag down closes on that same tick, so every later
+    // pass takes the baked lookup that has nothing to find.
+    //
+    // Keep asking, a bounded number of times, until the face node has children. The
+    // budget is what stops a head this client cannot build from turning into a request
+    // every frame; when it runs out the actor's appearance is written to the log once,
+    // because that line is the only thing that can tell the next report which of the
+    // inputs the engine needs was missing.
+    try
+    {
+        auto view = m_world.view<FormIdComponent, RemoteFaceGenWatch>();
+
+        Vector<entt::entity> finished;
+        for (auto entity : view)
+        {
+            auto& watch = view.get<RemoteFaceGenWatch>(entity);
+
+            Actor* pActor = Cast<Actor>(TESForm::GetById(view.get<FormIdComponent>(entity).Id));
+            if (!pActor || !pActor->GetNiNode())
+            {
+                // No body left to hang a head on: the actor left the cell, or it was
+                // removed. Waiting out the budget on a body that is not there would only
+                // keep the component alive.
+                finished.push_back(entity);
+                continue;
+            }
+
+            BSFaceGenNiNode* pFaceNode = pActor->GetFaceGenNiNode();
+            if (pFaceNode && !pFaceNode->children.Empty())
+            {
+                if (watch.RequestsSent > 1)
+                    spdlog::info("{}: head of actor {:X} appeared after {} request(s)", __FUNCTION__, pActor->formID, watch.RequestsSent);
+
+                finished.push_back(entity);
+                continue;
+            }
+
+            if (watch.FramesToWait > 0)
+            {
+                --watch.FramesToWait;
+                continue;
+            }
+
+            if (watch.RequestsSent >= RemoteFaceGenWatch::kRequestBudget)
+            {
+                ReportWireActorAppearance(pActor, "head still missing after the request budget");
+                finished.push_back(entity);
+                continue;
+            }
+
+            ++watch.RequestsSent;
+            watch.FramesToWait = RemoteFaceGenWatch::kFramesBetweenRequests;
+
+            // QueueUpdate is the engine's own way of asking for a runtime head: it saves
+            // bUseFaceGenPreprocessedHeads, clears it around the call and restores it, so
+            // this asks for the generating pass even though the window above is closed by
+            // now.
+            pActor->QueueUpdate();
+
+            spdlog::debug("{}: asked for the head again, actor {:X}, request {} of {}", __FUNCTION__, pActor->formID, watch.RequestsSent, RemoteFaceGenWatch::kRequestBudget);
+        }
+
+        for (auto entity : finished)
+            m_world.remove<RemoteFaceGenWatch>(entity);
+    }
+    catch (...)
+    {
+        Diagnostics::ReportFailure(__FUNCTION__, "ran out of memory in CharacterService::UpdateRemoteFaceGenWatch");
+    }
+}
+
+void CharacterService::ReportWireActorAppearance(Actor* apActor, const char* acReason) noexcept
+{
+    // Written once per actor, and only when the engine did not produce a head after
+    // every request this client knows how to make. It carries the inputs the head
+    // decision reads, because the difference between them is the whole answer: a list
+    // that resolved to nothing, a list with no face part in it, a face with no head data
+    // or no morphs, or a pass that never ran at all - a face node with no children.
+    try
+    {
+        if (!apActor)
+            return;
+
+        TESNPC* pNpc = Cast<TESNPC>(apActor->baseForm);
+        const uint32_t cBaseId = apActor->baseForm ? apActor->baseForm->formID : 0;
+        const uint32_t cRaceId = pNpc && pNpc->raceForm.race ? pNpc->raceForm.race->formID : 0;
+
+        const uint32_t cHeadParts = pNpc && pNpc->headparts ? pNpc->headpartsCount : 0;
+
+        uint32_t resolvedParts = 0;
+        for (uint32_t i = 0; i < cHeadParts; ++i)
+        {
+            if (pNpc->headparts[i])
+                ++resolvedParts;
+        }
+
+        BSFaceGenNiNode* pFaceNode = apActor->GetFaceGenNiNode();
+
+        // -1 keeps "the ini walk did not resolve on this runtime" apart from a real 0,
+        // which is the value that says the offsets in TES.h do work here.
+        int64_t preprocessed = -1;
+        if (auto* pCollection = INISettingCollection::Get())
+        {
+            if (auto* pSetting = pCollection->GetSetting("bUseFaceGenPreprocessedHeads:General"))
+                preprocessed = static_cast<int64_t>(pSetting->data);
+        }
+
+        spdlog::warn("{}: {} - actor {:X}, base {:X}, race {:X}, head parts {}/{}",
+                     __FUNCTION__,
+                     acReason,
+                     apActor->formID,
+                     cBaseId,
+                     cRaceId,
+                     resolvedParts,
+                     cHeadParts);
+
+        spdlog::warn("{}: head data {}, face morphs {}, face node {}, children {}, bUseFaceGenPreprocessedHeads {}",
+                     __FUNCTION__,
+                     pNpc && pNpc->headData ? "present" : "null",
+                     pNpc && pNpc->faceMorphs ? "present" : "null",
+                     pFaceNode ? "present" : "null",
+                     pFaceNode ? pFaceNode->children.length : 0,
+                     preprocessed);
+
+        for (uint32_t i = 0; i < cHeadParts; ++i)
+        {
+            const BGSHeadPart* pPart = pNpc->headparts[i];
+            spdlog::warn("{}: head part {} of {}: type {}, form {:X}", __FUNCTION__, i + 1, cHeadParts, pPart ? pPart->type : 0xFFFFFFFF, pPart ? pPart->formID : 0);
+        }
+    }
+    catch (...)
+    {
+        Diagnostics::ReportFailure(__FUNCTION__, "ran out of memory in CharacterService::ReportWireActorAppearance");
+    }
+}
+
 void CharacterService::RunRemoteUpdates() noexcept
 {
     // This is the densest noexcept surface in the client: every packet handler, the
@@ -2616,7 +2764,17 @@ void CharacterService::RunRemoteUpdates() noexcept
             // engine-blessed way to request one. Scoped like the window: an actor whose
             // base came out of the local load order keeps its baked head.
             if (waitingFor3D.SpawnRequest.FormId == GameId{})
+            {
                 pActor->QueueUpdate();
+
+                // One request is a request, not a guarantee: the pass it asks for can
+                // refuse to run while the body is still coming up. Hand the actor to the
+                // per-frame watch, which repeats the request on a budget and reports the
+                // appearance if a head never arrives. Armed here, before WaitingFor3D is
+                // dropped below, so the first wait starts on this tick.
+                auto& watch = m_world.emplace_or_replace<RemoteFaceGenWatch>(entity);
+                watch.FramesToWait = RemoteFaceGenWatch::kFramesBetweenRequests;
+            }
 
             readyEntities.push_back(entity);
 

@@ -426,11 +426,17 @@ int main(int argc, char** argv)
         // monitoring for a GUI would look healthy while running something else.
         // Report the failure and exit non-zero; --cli and --headless exist for
         // running without a window on purpose.
+        //
+        // The wording says the server WAS started and has been stopped, because
+        // that is the order here: core.Start() runs before the window is opened,
+        // so the port was bound (and released again by the RequestStop above).
+        // The old text claimed the server never started, which would have sent a
+        // deployment looking for a bug in the wrong place.
         if (result == server_runner::kDashboardWindowUnavailable)
         {
             spdlog::error(
-                "The dashboard window could not be opened. The server was NOT started. "
-                "Use --cli or --headless to run without a window.");
+                "The dashboard window could not be opened; the server was started and has been "
+                "stopped again. Use --cli or --headless to run without a window.");
         }
 
         serverui::ReleaseConsole();

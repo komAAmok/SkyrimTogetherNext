@@ -16,8 +16,8 @@ head only ever exists as the race's own .nif/.tri, never as FaceGenData, which i
 what "custom races - heads are invisible" reports.
 
 So this fork has to clear the flag for exactly the actors whose face came off the
-wire, and leave it alone for everyone else. Seven things keep that true, and all
-seven are cheap to break silently:
+wire, and leave it alone for everyone else. Nine things keep that true, and all
+nine are cheap to break silently:
 
   1. The global clear stays gone. Re-adding it in TiltedOnlineApp::Update brings
      back the neck seams and black faces #764 fixed, and nothing else here would
@@ -45,6 +45,19 @@ seven are cheap to break silently:
      never on the 1.6.x/1.7.x runtimes, so the asserts only pin this repository's
      own layout - a user report is the only thing that can answer for the others,
      and a debug line never reaches one.
+  8. A head-part list that came off the wire is repaired before the actor exists.
+     The engine picks between an NPC's own list and its race's on the count alone
+     (SkyrimSE.exe+0x388480) and never merges the two, so a count above zero with
+     no face part under it draws no head and skips the race's list entirely. That
+     is the shape a custom race arrives in: its head parts are its own plugin's
+     records, and a race that declares an overlay head list keeps the base head on
+     itself and ships only the extra parts in the actor.
+  9. The request for that head survives the frames the engine drops it in. The
+     attach pass returns on the 3D's not-ready byte before it reaches the face
+     decision (+0x650df0), so the one request made when the body appears can be
+     spent on a frame that never looks, and the window holding the flag down closes
+     on that same tick. The watch repeats the request on a budget and reports the
+     appearance, at a level a shipped build prints, when the budget runs out.
 
     python Tools/Scripts/check_facegen_scope.py          # the gate
 """
@@ -62,6 +75,9 @@ SERVICE = 'Code/client/Services/Generic/CharacterService.cpp'
 HEADER = 'Code/client/Services/CharacterService.h'
 APP = 'Code/client/TiltedOnlineApp.cpp'
 TES = 'Code/client/Games/TES.h'
+FORMS = 'Code/client/Games/Forms.cpp'
+WATCH_HEADER = 'Code/client/Components/RemoteFaceGenWatch.h'
+COMPONENTS = 'Code/client/Components.h'
 
 failures: list[str] = []
 
@@ -351,6 +367,140 @@ for offset, field in ((r'0x8', 'Setting::data'), (r'0x10', 'Setting::name'), (r'
             f'without the assert the next reader cannot tell it is an assumption at all.'
         )
 
+# 8. A head-part list that came off the wire is repaired before the actor exists.
+#    The engine chooses between the NPC's own list and the race's on the count alone
+#    (SkyrimSE.exe+0x388480 reads numHeadParts and only reads the race's list at
+#    zero), and the builder downstream drops a null slot without a word - so a list
+#    with a count above zero and no face part under it is a head that cannot be
+#    drawn, with no fallback. A custom race arrives in exactly that shape whenever a
+#    slot fails to resolve here, or when the race keeps its base head on itself and
+#    ships only extra parts in the actor (RACE_DATA::Flag::kOverlayHeadPartList).
+forms = strip_comments(read(FORMS))
+repair = body_of(forms, 'void RepairWireHeadParts')
+if not repair:
+    failures.append(
+        f'{FORMS} no longer defines RepairWireHeadParts, so a head-part list that '
+        f'arrived from the wire without a face part is handed to the engine as it '
+        f'is, and the engine draws no head for it instead of using the race\'s list.'
+    )
+else:
+    if not re.search(r'headpartsCount\s*=\s*static_cast<uint8_t>\s*\(\s*kept\s*\)', repair):
+        failures.append(
+            'RepairWireHeadParts no longer compacts the unresolved entries out of the '
+            'head-part list, so the nulls it leaves behind are silently skipped by the '
+            'builder and the parts that did resolve are all the actor gets.'
+        )
+    if not re.search(r'headpartsCount\s*=\s*0\s*;', repair):
+        failures.append(
+            'RepairWireHeadParts no longer clears the count when the received list holds '
+            'no face part, so the engine keeps using a list that cannot draw a head and '
+            'never falls back to the race\'s head part list.'
+        )
+    if 'hasFacePart' not in repair:
+        failures.append(
+            'RepairWireHeadParts no longer looks for a face part (type 1) in what '
+            'survived, so an overlay head list - the custom-race case - reads as a '
+            'complete list and the head stays invisible.'
+        )
+    if 'Memory::' in repair:
+        failures.append(
+            'RepairWireHeadParts allocates. The head-part array belongs to the form and '
+            'the engine frees it with the form, so a second allocation here is a double '
+            'free or a pointer the form cannot release; the repair has to rearrange the '
+            'pointers the form already owns.'
+        )
+
+create = body_of(forms, 'TESNPC* TESNPC::Create')
+if not create:
+    failures.append(f'{FORMS} no longer defines TESNPC::Create().')
+else:
+    repaired = create.find('RepairWireHeadParts(')
+    loaded = create.find('Deserialize(')
+    if repaired < 0:
+        failures.append(
+            'TESNPC::Create does not repair the head parts of the NPC it built, so every '
+            'appearance that arrives without a usable face part is drawn without a head.'
+        )
+    elif loaded < 0 or repaired < loaded:
+        failures.append(
+            'TESNPC::Create repairs the head parts before the appearance buffer is loaded '
+            'into the form, so it inspects an empty list and the received one is never '
+            'checked at all.'
+        )
+
+# 9. One request is not a guarantee. The attach pass returns on the 3D's not-ready
+#    byte before it reaches the face decision (+0x650df0), so a request made while the
+#    body is still coming up is spent on a frame that never looks - and the window
+#    that holds the flag down closes on that tick, so nothing asks again.
+if not (ROOT / WATCH_HEADER).is_file():
+    failures.append(
+        f'{WATCH_HEADER} is missing, so nothing carries the head request past the frames '
+        f'the engine drops it in.'
+    )
+else:
+    watch_header = strip_comments(read(WATCH_HEADER))
+    for token in ('kRequestBudget', 'kFramesBetweenRequests', 'RequestsSent'):
+        if token not in watch_header:
+            failures.append(
+                f'{WATCH_HEADER} no longer declares {token}. A watch without a budget '
+                f'turns a head this client cannot build into a request every frame, and '
+                f'one without a frame counter sends them all in the same frame.'
+            )
+    if '#include <Components/RemoteFaceGenWatch.h>' not in strip_comments(read(COMPONENTS)):
+        failures.append(
+            f'{COMPONENTS} does not include RemoteFaceGenWatch.h, so the component is '
+            f'not part of the world\'s component set and the watch never matches.'
+        )
+
+watch = body_of(service, 'void CharacterService::UpdateRemoteFaceGenWatch')
+if not watch:
+    failures.append(
+        f'{SERVICE} no longer defines UpdateRemoteFaceGenWatch, so the one request made '
+        f'when the body appears is the only one, and a dropped request is an invisible '
+        f'head with no trace in the log.'
+    )
+else:
+    if 'QueueUpdate()' not in watch:
+        failures.append(
+            'UpdateRemoteFaceGenWatch never asks the engine again, so the budget it '
+            'counts is spent on nothing.'
+        )
+    if not re.search(r'RequestsSent\s*>=\s*RemoteFaceGenWatch::kRequestBudget', watch):
+        failures.append(
+            'UpdateRemoteFaceGenWatch does not compare the requests it sent against the '
+            'budget, so it either never retries or never stops retrying.'
+        )
+    if 'ReportWireActorAppearance(' not in watch:
+        failures.append(
+            'UpdateRemoteFaceGenWatch gives up without reporting the actor\'s appearance. '
+            'That line is the only evidence a user log carries for which input the engine '
+            'was missing, and without it the next report is a shrug.'
+        )
+    if 'remove<RemoteFaceGenWatch>' not in watch:
+        failures.append(
+            'UpdateRemoteFaceGenWatch never removes the watch, so every wire-built actor '
+            'stays in the per-frame pass for the rest of the session.'
+        )
+
+if 'emplace_or_replace<RemoteFaceGenWatch>' not in run_remote:
+    failures.append(
+        'RunRemoteUpdates does not arm RemoteFaceGenWatch for the actor it just asked a '
+        'facegen pass for, so the request is never repeated and a dropped pass stays an '
+        'invisible head.'
+    )
+
+if 'UpdateRemoteFaceGenWatch()' not in update:
+    failures.append(
+        'CharacterService::OnUpdate does not call UpdateRemoteFaceGenWatch(), so no '
+        'second request is ever sent.'
+    )
+elif 'RunRemoteUpdates()' in update and update.find('UpdateRemoteFaceGenWatch()') < update.find('RunRemoteUpdates()'):
+    failures.append(
+        'CharacterService::OnUpdate runs the head watch before the spawn pass, so the '
+        'actor a spawn arms on this tick is not looked at until the next one - the watch '
+        'starts a frame late for every actor.'
+    )
+
 if force:
     info = force.find('spdlog::info(')
     if info < 0 or SETTING not in force[info:info + 400]:
@@ -395,7 +545,8 @@ for declaration in ('void UpdateRemoteFaceGenWindow() noexcept;', 'void SetRemot
         failures.append(f'{HEADER} does not declare {declaration}')
 
 print(f'facegen scope: {len(writers)} writer(s) of {SETTING} (all restoring), 2 spawn path(s), '
-      f'1 frame hook, 1 pass request, 3 asserted offset(s), 1 info first-write log')
+      f'1 frame hook, 1 pass request, 1 bounded head watch, 3 asserted offset(s), '
+      f'1 info first-write log')
 
 if failures:
     print()

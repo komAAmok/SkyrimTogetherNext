@@ -223,6 +223,27 @@ AE 每项 +`0x10`。上游 `6f963497` 抬过 `pad1`，**同步时不要把 legac
 - **往 `if/else if` 链里插新事件类型前先确认落点**：`if (aType != X && ...) {} else if (active) {}`
   会让 `X` 静默掉进 `else`（实例 `InputService.cpp::ProcessKeyboard` 的 `KEYEVENT_CHAR`）。
 - **字符事件要发"产生的文本"而非虚拟键**（`5cbe1720`），且不要发未初始化的字符（`d912fc54`）。
+- **`transloco` 的翻译值里带 HTML 时，必须用 `[innerHtml]` 绑，不能用插值**：插值按纯文本转义，
+  `"…<strong>不要</strong>连接…"` 会把标签原样显示成红字里的一串尖括号（2026-12-01 修的 HELGEN
+  那处）。判据是**该键在任一语言包里含 `<`**——`check_i18n_params.py` 不查这个，只能靠 grep：
+  `grep -n '<strong>\|<br>\|<a ' Code/skyrim_ui/src/assets/i18n/*.json`，再逐条确认模板用的是
+  `[innerHtml]`。同一个键在英文包里没有标签不代表可以插值：显示的是当前语言的值。
+- **服务器仪表盘的中文**：ImGui 自带 `ProggyClean` 只有拉丁字形，中文字符直接画成方框——必须
+  `AddFontFromFileTTF` 一个带 CJK 的字体（`ui/DashboardFonts.cpp`），且要在
+  `ImGui::CreateContext()` 之后、后端**第一次 `NewFrame()` 之前**加载：图集是在那里构建并上传的，
+  之后再加字体不会进纹理。字体文件只从系统目录找，找不到就回落到英文界面（语言下拉里也不列
+  「简体中文」），**不要**让面板显示一排 `?`。
+- **`Localization.cpp` 是 UTF-8 中文字面量**：MSVC 默认按系统代码页（中文 Windows = GBK）解码源文件，
+  不加 `set_encodings("utf-8")`（即 `/utf-8`）编出来就是乱码。只给编译这份文件的目标加，不动全局；
+  新加带非 ASCII 字面量的文件时照做。全仓其余 `.cpp/.h` 至今没有非 ASCII 字节，别无意打破这点。
+- **`ICoreBackend::Update()` 的返回值是"服务器还活着吗"，不能丢**：`DediRunner::TickOnce()` 在
+  `!IsListening()` 时返回 false（`quit` 命令、MoPo 拒绝、传输关闭都会走到），丢掉它 = tick 循环
+  永不退出，面板继续发布 Running 和一个由循环自身测出的健康 TPS。修改 `ICoreBackend` 时记得同步
+  `tests/core_snapshot_test.cpp` 里的三个假后端（`FakeBackend`/`FailingBackend`/`SelfStoppingBackend`）。
+- **`GameServer::Kill()` 是单向的**：只置 `m_requestStop`，下一次 `OnUpdate()` 才 `Close()`，没有
+  任何路径把它清回 false；`GameServer` 还是进程级单例。所以 `DediCoreBackend` 里
+  `Shutdown()` 之后 `Initialize()` 必须返回 false——否则"重启"会报告成功，交回一个下一次 tick
+  就自己关掉的服务器。`Shutdown()` 也要幂等：重启失败与正常收尾会各调一次。
 
 ## 7. 日志分诊速查
 
@@ -255,6 +276,18 @@ AE 每项 +`0x10`。上游 `6f963497` 抬过 `pad1`，**同步时不要把 legac
 - **`VersionDb.h` 截断的地址库会崩在读库里**：`read<T>()` 返回未初始化栈值且从不看流状态 →
   空/截断文件可能碰巧解析成 format 1/2/5 继续跑；`ptrSize` 为 0 时整数除零直接打掉进程。
   修法：值初始化 + `ptrSize` 限 4/8 + `addrCount` 限界 + `file.eof()` 早停 → 干净 `return false`。
+- **模块表曾经只给执行型故障打印**：`WriteModuleList()` 原在
+  `ExceptionInformation[0] == 8` 分支里，而读/写故障（最常见）拿不到模块表 → 栈里只能看出
+  `X.dll+0x…` 属于谁，看不出**是哪个第三方 DLL 调的**。2026-12-01 起访问违例一律先打模块表。
+  代价是每次崩溃多几十到上百行，值得。
+- **MiniDump 之前必须 flush**：`MiniDumpWriteDump` 要遍历整个进程，装了几百个模组的 Skyrim 上
+  可以卡几分钟甚至被看门狗杀掉；日志缓冲区这时还在内存里，于是 `tp_client.log` 停在栈回溯中间，
+  `coredump created` / `may have failed` 两行都没有——2026-12-01 那次 0 字节
+  `crash_UTC_….dmp` 就是这么来的。现在写转储前后各 flush 一次。
+- **`MiniDumpWithHandleData` 已移除**：它要枚举进程里每个句柄（模组环境数千个），是卡死/空转储的
+  已知来源；分析托管 DLL 崩溃用不到句柄表。另加了写入后 `GetFileSizeEx` 检查——磁盘写满时
+  `MiniDumpWriteDump` 仍返回 TRUE，只有文件大小能拆穿。**证据链**：`0` 字节 dump + 日志断尾 +
+  没有 `coredump` 收尾行，三者同时出现就是它。
 
 ---
 
@@ -323,6 +356,13 @@ AE 每项 +`0x10`。上游 `6f963497` 抬过 `pad1`，**同步时不要把 legac
 | `（待提交）` | **未打 tag** | **服务端与 admin 分发表不检查空槽**（§161.3）：`GameServer.cpp:617` 与 `admin/Transport.cpp:40` 直接 `m_messageHandlers[opcode](...)`，**无范围检查、无空槽检查、无 try/catch**。而客户端 `TransportService.cpp:288-301` 三项俱全——同一判据在不同模块应用不一致。`Visit` 未命名的 opcode 在槽里留下**空的 `std::function`**，调用即抛 `std::bad_function_call`，在没有 catcher 的帧里就是 `std::terminate`。对端跑不同 build 是走到空槽的常规途径。补齐范围 + 空槽检查，并显式包含 `Opcodes.h` 而非依赖传递包含 |
 | `（待提交）` | **未打 tag** | **Papyrus native 首次未注册即本进程永久失效**（§161.4）：`PAPYRUS_FUNCTION` 的 `s_p##name` 是函数内 `static`，`m_pFunction` 在构造时锁死，`Get()` 此后不再调用。若首次调用早于 `BindEverythingToScript`，该 native 永久返回默认值（`IsDead→false`、`GetOpenState→kNone`、`GetCombatTarget→nullptr`），`Capture` 之后注册进来也无回填路径。改为 `m_pFunction` mutable + `Resolve()` 重解析，命中即缓存；失败按调用次数退避（每 64 次查一次表），既不让未注册的 native 把每次调用变成查表，也能接住迟到注册 |
 | `（待提交）` | **未打 tag** | **每 250ms × 每个本地 actor 一次 Papyrus VM 调用**（§161.4）：`ActorValueService.cpp:303` 的 `pActor->IsDead()` 走 `PAPYRUS_FUNCTION`（`Actor.cpp:1049-1054`），循环体无 per-actor 闸门 ⇒ VM 调用 = `4×N_local` 次/秒。改为轮转窗口：每次最多 64 个 actor，游标为 view 偏移（actor 增删安全），扫到末尾回绕。单次 VM 调用数上界 64 与 actor 总数无关；死亡检测延迟上界 `ceil(M/64)×250ms`（≤64→250ms，100→500ms，1000→4s）已写进注释 |
+| `（待提交）` | **未打 tag** | **崩溃报告三处缺陷**（§8）：`WriteModuleList()` 只在 `ExceptionInformation[0]==8` 分支调用 ⇒ 读/写故障拿不到模块表，看不出是哪个第三方 DLL 调进游戏；`MiniDumpWriteDump` 之前不 flush ⇒ 转储卡死时日志断在栈回溯中间（本次 `0` 字节 `crash_UTC_2026-12-01_13-37-04.dmp`）；`MiniDumpWithHandleData` 枚举全进程句柄是卡死来源，已移除；另加写入后字节数检查（写满磁盘时该 API 仍返回 TRUE） |
+| `（待提交）` | **未打 tag** | **中文联机界面把 `<strong>` 当文本显示**（§6）：`connect.component.html` 的 `HELGEN` 用插值 `{{ … \| transloco }}` 渲染，而 `zh-CN.json` 该值带 `<strong>`，插值按纯文本转义 ⇒ 红字里露出标签。改 `[innerHtml]`，并在模板注明原因；全仓仅此一处是「带标签却用插值」 |
+| `（待提交）` | **未打 tag** | **专用服务器仪表盘多语言**（§6）：新增 `server_ui/src/i18n/Localization.{h,cpp}`（46 键，en/zh-CN，纯 `std::`）+ `ui/DashboardFonts.{h,cpp}`（`msyh.ttc` 等候选字体 + `GetGlyphRangesChineseSimplifiedCommon`，无 CJK 字体时不列「简体中文」）；状态栏语言下拉、`config/ui-language.txt` 持久化、`STSERVER_UI_LANG` 优先；`set_encodings("utf-8")` 只加在编译 `Localization.cpp` 的目标上；`tests/localization_test.cpp` 逐键查非空/UTF-8/占位符数量 |
+| `（待提交）` | **未打 tag** | **仪表盘把已停的服务器继续显示为 Running**（§6）：`DediRunner::TickOnce()` 在 `!IsListening()` 时返回 false，`DediCoreBackend::Update()` 丢掉返回值，`ServerCore` 的 tick 循环从不退出 ⇒ 面板继续发布 `RunState::Running` 和一个由循环自身测出的 TPS。`ICoreBackend::Update()` 改为返回 bool（"后端还活着吗"），`ServerCore` 在 false 时 break 走收尾路径发布 Stopped；新增 `SelfStoppingBackend` + `TestBackendStopsItself` |
+| `（待提交）` | **未打 tag** | **"重启"永远谎报成功**（§6）：`GameServer::Kill()` 单向（只置 `m_requestStop`，无人复位）+ `GameServer` 是进程级单例 ⇒ `DediCoreBackend::Initialize()` 仅判 `IsValid()` 恒真，交回一个下次 tick 就自关的服务器。`DediCoreBackend` 加 `m_shutDown`：`Shutdown()` 幂等（重启失败 + 正常收尾各调一次），`Initialize()` 在 Shutdown 后返回 false。重启因此如实失败——**不是**把重启做成可用（需重建单例，超出范围）。同一处还有 `IsListening()` 返回 `IsValid()`：服务器自停后仍答 true，现经新增的 `DediRunner::IsListening()`（`IGameServerInstance::IsListening()`，与 `TickOnce()` 同判据）+ `m_shutDown` 更正 |
+| `（待提交）` | **未打 tag** | **仪表盘三条渲染错误路径**（§9）：`CreateRenderTarget()` 忽略 `CreateRenderTargetView` 的 HRESULT（空目标仍每帧 `OMSetRenderTargets`+`Clear`+`Present`）；`WM_SIZE` 不判 0 客户区、不判 `ResizeBuffers` 失败（最小化/还原瞬间必失败，之后交换链与窗口尺寸不一致）；`Present()` 不处理 `DXGI_ERROR_DEVICE_REMOVED/RESET`。改为返回 bool、0 尺寸跳过、失败即空目标；无目标时仍 `ImGui::Render()` 但 `Sleep(16)` 不提交；设备丢失退出循环交 `main.cpp` 停服 |
+| `（待提交）` | **未打 tag** | **开窗失败日志把启动顺序说反**（§9）：`core.Start()` 在 `RunDashboardWindow` 之前，窗口建不起来时端口**已经绑定并随后释放**，旧文案 "The server was NOT started" 会把人引向不存在的启动失败。改为 "the server was started and has been stopped again" |
 
 ## 10. 未修复 / 遗留问题（open，按优先级）
 
@@ -1368,7 +1408,7 @@ git grep -n "str_old"
 > `ERROR_FILE_NOT_FOUND`，把"文件被占用"报成了"文件不存在"，
 > 而**文件名又是对的**，于是看起来完全可信。诊断信息出错比没有诊断信息更贵。
 
-### 19.7 查过但**故意不改**的：`BehaviorVar` 选错物种（狼被当成牛）
+### 19.7 查过但**故意不改**的：`BehaviorVar` 选错物种（狼被当成牛）（部分被 §163 推翻，见该节）
 
 **现象**：日志里狼（`DC556`）和麋鹿（`DC553`）都被判成 `Cow`：
 
@@ -2113,7 +2153,7 @@ foreach ($f in (git diff --cached --name-only -- GameFiles/Skyrim/SKSE)) {
 与 §17.4 的"无实机验证手段时风险大于收益"一致。
 `§10` 里那条【P3，待办】据此**结案**（是"设计如此"而非"漏装"）。
 
-### 26.6 BehaviorVar 物种判据：**维持 §19.7 的结论，不动**
+### 26.6 BehaviorVar 物种判据：**维持 §19.7 的结论，不动**（判据不猜物种仍成立；"只取第一个"已按 §163 改为合并）
 
 `§19.7` 已经论证过：狼/麋鹿被认成 `Cow` 的根因是**签名判据不足以区分物种**
 （狼的 110 个变量同时满足 8 个 replacer 的签名），三个"更聪明"的判据实测
@@ -21512,3 +21552,320 @@ for f in Code/plugins/patches/OStimNG/*.patch; do git apply "$f" || echo "FAIL $
    有没有被验证过,要看**它有没有被执行过**,而不是看门禁有没有报错。
 4. **`TiltedPhoques::String` 不是 `std::string`**。凡是要交给 `StringCache::Add` / `AddWanted` / `Contains`
    的参数,`std::string` 必须先过 `.c_str()`(或显式构造),拼接表达式尤其容易漏。
+
+---
+
+## 163. 2026-12-01 场次:一个 `substr` 的长度参数让两条签名永远匹配不上,以及"先到先得"吞掉了 ST 自己的崩溃报告
+
+本轮三件事:① `BehaviorVar` 的签名匹配(§19.7/§26.6 的"不动"在这里被**部分**推翻,理由见 163.3);
+② Win32 回落面板的多语言;③ 第三方 mod 线程崩溃时 ST 侧只做诊断与自保。
+
+### 163.1 判据:同一个函数的两个调用者,对"匹配到几个"的解释必须一致
+
+`SignatureMatches` 的注释写着"there should be exactly one",而它内部第一行是
+`if (hashes[i] == acHash) continue;` —— 把"自己"从候选里删掉。于是它返回的
+`matches.size()` 从一开始就不是"匹配到几个",而是"**除自己以外**匹配到几个":
+
+```cpp
+auto matches = SignatureMatches(signature.origHash, signature.signatureVar);
+switch (matches.size())
+{
+case 0: spdlog::critical(__FUNCTION__ ": failure to find self in behaviorPool, {}", signature.creatureName);
+case 1: break;
+```
+
+`case 0` 打的是"找不到自己",实际含义是"**没有别的 behavior 匹配**";而"签名里写了这个
+behavior 根本没有的变量"(真正的"找不到自己")**永远不会被报出来**。这不是措辞问题:
+`Bear` 与 `Mammoth` 的签名变量在生成表里根本不存在,而日志里
+`failure to find self` 出现 **0 次**、`original behavior (Bear|Mammoth)` 出现 **0 次** ——
+两个 replacer 死了很久,没有任何一行日志提到它们。
+
+**判据**:一个函数若在内部过滤掉了某个元素,它的返回值语义就变了;凡是按"应该正好匹配到
+一个"来解释返回值的地方,都要重新数一遍。
+
+### 163.2 缺陷:`substr(offset, commaPos)` 把结束位置当成了长度
+
+```cpp
+commaPos = acSignature.find(',', offset);
+retVal.push_back(acSignature.substr(offset, commaPos));   // 第二个参数是长度
+```
+
+`"a,b,c"` 因此被切成 `["a", "b,c", "c"]`:第一个 token 之后的每一个都吞掉自己的逗号并
+连带后面全部内容。后果是**任何 3 段及以上的签名都匹配不上任何 actor**——`Bear`
+(`iState_BearDefault,iState_BearSwimDefault,km_hitSomething_3`)与 `Mammoth`
+(`iState_MammothDefault,km_hitSomething_0,!km_hitSomething_3`)就是两个从没生效过的
+replacer。两段签名(Cow 的 `iState_CowDefault,!iState_DogRun`)在旧实现下**恰好正确**,
+所以这个缺陷一直没暴露:出问题的那一半(多段签名)从来没有人盯着看。
+
+修法是长度 `commaPos == npos ? npos : commaPos - offset`,并补 `offset < size()` 守卫
+(空签名/结尾逗号时 `acSignature[offset]` 会越界)。
+
+**复核**(不需要编译器,证据在仓库里):`_logs/sigcheck.py` 解析 `BehaviorOrig.Skyrim`
+(UTF-16LE + BOM;`GenerateFromEnum` 用 `substr(1)` 去首字符,所以解析后每个名字要 `n[1:]`),
+复刻 `SignatureMatches`,输出每个 creature 的 `self_old/others_old/self_new/others_new`。
+"其他匹配"的数量与实机日志逐条一致(Cow 8、Deer 9、Goat 9、Horker 9、Horse 10、SabreCat 9、
+Skeever 9、Wolf 9 —— 正好是每次启动的 8 条歧义行);而 `Bear`/`Mammoth` 的 `self` 在修好
+分词器之后**仍然是 False**,原因在 163.4。
+
+### 163.3 修法:多命中合并描述符,而不是"取第一个"
+
+旧代码在 `default` 分支打一条 `critical` + 每个候选一行,然后 `behaviorPool[matchedReplacers[0]]`。
+目录顺序里 Cow 在前,所以一个同时带 5 套四足动物状态机的行为只拿到 Cow 的描述符,
+其余 4 种知道的变量**一个都不同步**。日志里这条 critical 出现 **55 次**(4631 行、13 次启动),
+每次还跟着 5 个候选名 —— 用户报的"日志刷 55 次"就是它。
+
+现在 `ConstructModdedDescriptor` 收 `Vector<const Replacer*>`,**逐个候选**把
+`origHash` 的变量 seed 进同一组 `boolVar/floatVar/intVar`,再把每个候选自己的
+`sync*Var` 并进去;每加一个变量前都过 `acReverseMap`,所以**该 actor 没有的变量不会被加**。
+单命中的调用(`Patch` 的绝大多数)构造结果与改动前逐项相同;只有多命中会变成并集。
+humanoid / dragon 的 hash 捕获也一样遍历全部命中项(旧代码只看第一个,多命中时可能漏掉)。
+
+> **这是行为变更,不是纯日志修复**。§19.7 拒绝的是"换一个更聪明的物种判据"(实测 7/9 →
+> 7/9 / 7/9 / 3/9,没有更好),本条做的是**不猜物种、把命中的都要**:两者不矛盾。
+> §19.7 的最后一句"这条 `critical` 日志应当保留"不再成立 —— 它报的是**假设被打破**,
+> 而打破之后我们有比"取第一个"更好的处置方式。
+
+日志:每个 behavior hash 一条 `info`(候选名降 `debug`),每个描述符一条 `info` 汇总
+(per-variable 明细降 `debug`);`Init` 的歧义检查每签名一条 `warn`(含"还匹配几个"),
+名单降 `debug` —— 原本每次启动还要多列 ~104 行名字。
+
+### 163.4 未决:`km_hitSomething_3` 到底该不该带 `k`
+
+`Bear`/`Mammoth` 的签名里写着 `km_hitSomething_3` / `km_hitSomething_0`,而生成表里是
+`km_hitSomething_N`,被 `GenerateFromEnum` 的 `name.substr(1)` 变成 `m_hitSomething_N`。
+**这可能是签名文件写错,也可能是生成器不该对 `k` 前缀之外的变量去首字符——没有真值。**
+本轮不改数据、不猜:只让 `Init` 把"签名匹配不到任何原始 behavior"如实报出来(每启动两行),
+判断要靠实机 `debug` 级变量 dump。`GameFiles/.../Bear`、`Mammoth` 保持原样。
+
+### 163.5 兜底:进程级 VEH 看到的"别人的崩溃",能做的和不能做的
+
+`AddVectoredExceptionHandler` 是**进程级**的,第三方 mod 用 `_beginthreadex` 起的线程崩了,
+ST 的 handler 一样会被叫到。本次闪退就是这样:崩在 `SkyrimSE.exe+0xee2f3a`
+(`BSScript::Variable::operator=`,读 `0x0`),调用者 `+0xeef26d`,栈去掉 handler 帧后是
+`SkyrimSE … → DragonbornsBestiary.dll+0x3fc60 → +0x793b → ucrtbase(_beginthreadex)`,
+**ST 的 DLL 只出现在 VEH 帧**。
+
+能做的只有三件:说清是谁崩的、别加剧、别谎报。
+
+1. `StackContainsOwnModuleFrame()`:从 handler 里 `CaptureStackBackTrace`,跳过开头属于本模块的
+   handler 帧,看本模块是否还在更外层。栈太短(≤4 帧)时返回 true,保持旧行为。栈遍历本身放在
+   一个不含 C++ 对象的函数里用 `__try/__except` 包住:栈被写坏时遍历会再故障,而**同线程重入**
+   这个 handler 会死在 `singleThreaded` 那个 `std::mutex` 上(非递归,重入即 UB)。
+2. 外来线程打三行结论:不是 ST 的崩溃、故障指令所在模块、ST 无法恢复别人的 AV、
+   把日志/转储交给那个模块的作者或移除该 mod。
+3. **`spdlog::shutdown()` 只在自己人崩溃时调用**。它销毁 logger 与 sink,而外来 AV 可能被
+   那个 mod 自己的 SEH 接住、进程继续跑,其它线程仍在写日志 —— 那是新的 UAF。报告在写转储
+   之前已经 `flush`,不会丢。
+4. **顺带修掉一个真实缺陷**:`alreadyCrashed++ == 0` 把"每次进程只报一次"的配额先到先得地
+   发给了**任意** AV。第三方 mod 一个被 SEH 正常处理的探测性 AV,就能让 ST 在这次进程里
+   再也不写崩溃报告。现在两类分开计数:ST 自己仍只报一次,外来 AV 最多 5 次且**不消耗**
+   那一次;完整报告与转储只给第一次外来 AV(`MiniDumpWriteDump` 可能卡几分钟)。
+
+**不做**:不吞别人的 AV(返回 `EXCEPTION_CONTINUE_EXECUTION` 只会把同一条指令再执行一次),
+也不在报告里断言"是哪个 mod 写错了"——栈能说明**谁在跑**,不能说明**谁写错了**。
+
+### 163.6 Win32 回落面板的多语言:复用同一张表,顺手修掉一处早就存在的裁剪
+
+`Code/server_runner/gui/ServerGui.cpp` 是 imgui 包不可用时的原生面板(legacy `RunGui` 与
+`RunGuiWithCore` 两套)。它直接 include `../../server_ui/src/i18n/Localization.h`,不另建表:
+新增 11 个 `Gui*` 键,其余标签复用已有键;`Utf8ToWide` 两段式 `MultiByteToWideChar(CP_UTF8)`
+转换,全部用 W 版 API;中文用 `Microsoft YaHei UI`(Segoe UI 没有 CJK 字形)。
+
+**顺带发现的既有缺陷**:legacy 面板的状态标签只有 200 px 宽,
+`Stopped (restart the app to run again)`(46 字符)本身就被截断,中文更长。窗口 760 → 900,
+状态 400 px、玩家 110 px,按钮与日志框同步调整。门禁看不见这种问题——它只有把面板画出来
+才看得见。
+
+### 163.7 复核命令(照抄)
+
+```sh
+# 1. 签名匹配的离线真值表(解析 BehaviorOrig.Skyrim + 复刻 SignatureMatches)
+python D:/sktest/_logs/sigcheck.py
+#    期望:Bear/Mammoth 的 self 列为 False,其余 True;"其他匹配"与日志里的歧义条数一致
+
+# 2. 分词器本身(三行 Python 复刻旧/新实现)
+python - <<'PY'
+def old(sig):
+    out,off=[],0
+    while True:
+        c=sig.find(',',off); out.append(sig[off:c]); off=c+1
+        if c<0: break
+    return out
+print(old("a,b,c"))            # ['a', 'b,c', 'c']  ← 旧缺陷
+PY
+
+# 3. 日志噪声的两个读数(改动前)
+grep -c "multiple behavior replacers have the same signature, this must be corrected" D:/sktest/_logs/tp_client.log   # 55
+grep -c "choosing the first one"                                                       D:/sktest/_logs/tp_client.log   # 55
+grep -c "failure to find self"                                                         D:/sktest/_logs/tp_client.log   # 0
+
+# 4. 多语言表的键数与两张表的一致性(enm 键 57 = 两张表各 57 条)
+python D:/sktest/_logs/i18n_verify.py
+
+# 5. 大括号配平(四个改动文件都应为 0)
+python D:/sktest/_logs/bracecheck.py Code/client/CrashHandler.cpp
+python D:/sktest/_logs/bracecheck.py Code/client/ModCompat/BehaviorVar.cpp
+python D:/sktest/_logs/bracecheck.py Code/server_runner/gui/ServerGui.cpp
+python D:/sktest/_logs/bracecheck.py Code/server_ui/src/i18n/Localization.cpp
+
+# 6. 门禁
+cd D:/sktest/SkyrimTogetherNext && for f in Tools/Scripts/check_*.py; do python "$f" || echo "FAIL $f"; done
+```
+
+### 163.8 教训
+
+1. **`substr` 的第二个参数是长度**。这个仓库里它被当成结束位置写了不止一处是可能的;
+   凡看到 `substr(a, b)` 而 `b` 来自 `find`,先问一句"这是长度还是下标"。
+2. **"应当正好匹配到一个"是注释,不是断言**。函数内部若 `continue` 掉了某个元素,
+   返回值就不再是它名字暗示的那个东西;调用方按旧语义解释时,`case 0` 会安静地变成另一个含义。
+3. **一个被"先到先得"闸门保护的报告点,配额可能被别人的事件吃掉**。进程级 VEH 尤其如此:
+   别人的 AV 先到,自己真正的崩溃就没有报告了。
+4. **能做的兜底要写清边界**。ST 无法恢复别人线程的 AV;能做到的是诊断归属、
+   不拆自己的台(不 shutdown logger、不重复写转储)、不谎报。把"做不到"写进日志,
+   比让玩家以为 ST 会修好它更有用。
+
+## 164. 2026-12-01 场次:自定义种族远端头隐形(第三轮)——头部件表只按「数量」选,一次 `QueueUpdate` 也不保证跑脸
+
+issue #5 的第三次往返(报告者原话见 `https://github.com/komAAmok/SkyrimTogetherNext/issues/5`):
+自定义种族 + 自带头部网格(HPH 等)→ 远端玩家头隐形;原版种族 + 同样的自定义头部网格 → **正常**;
+连滑条都不动、只用种族自带的默认头 → 照样隐形。§38 的两轮修法(开关窗口 + 一次 `QueueUpdate`)
+保留不动,本轮补的是另外两条**只对自定义种族成立**的机制,并给它们做了可自证的日志。
+
+### 164.1 引擎的脸到底在哪几条分支上决定(1.5.97 反汇编)
+
+调用链:`Actor::QueueUpdate`(`0x693110`)→ 3D attach/pass(`0x650df0`)→ 脸部决策
+(`0x363de0`)→ 预烘焙加载(`0x3632d0`)或运行时生成(`0x388480`)。
+
+- `0x650df0` 开头 `0x67e430(3D)` 取 `[3D+8]->0x311` 那个 byte 当 `bpl`,**为 0 直接 return**;
+  再 `test bpl,0xc`(bit2|3)为 0 时整段脸都被跳过。→ **一次 `QueueUpdate` 未必真的走到脸**,
+  3D 还没就绪/还没到脸部 pass 的那一帧,请求是空的。
+- `0x363de0` 读 `bUseFaceGenPreprocessedHeads`(`0x1DEA030`):为 0 直接跳 `0x363ee0` 运行时生成;
+  为 1 时先算模板头部件数(`0x368bc0`),为 0 才试预烘焙(`0x3632d0`),失败后再读第二个全局字节
+  (`0x1DEC02F`),**最终仍落到 `0x363ee0`**。→ **§38 把「开关」当成唯一决定因素,这一条要收窄**:
+  预烘焙失败本来就有 runtime 兜底,1.5.97 上开关关不关都不该导致「完全没头」。
+- 运行时生成 `0x388480`:`movzx eax,[race+0x108]; shr 1; test al,1` → 查
+  `RACE_DATA::Flag::kFaceGenHead`;然后 `movzx eax,[npc+0x240]`(`TESNPC::numHeadParts`):
+  **为 0** 才 `0x363cd0` 取 `TESRace::faceRelatedData[sex]->headParts`(FaceRelatedData+0xC0),
+  **不为 0** 走 `0x38b040`——逐条搬 `npc->headParts[i]`,**不检查 null**;下游 `0x3d24f0`/`0x3d2600`
+  逐部件构建时对 null 执行 `test r8,r8; je` 静默跳过。
+
+  本轮把这条分支逐指令复核过(便于下一轮对读):
+  `003886bc movzx eax, byte ptr [rbx+0x240]` → `003886c3 test al,al` → `003886c5 je 0x140388719`
+  → `00388720 call 0x140363cd0`(npc, &list)与 `00388712 call 0x14038b040`(npc, &list) 二选一;
+  `0x38b040` 自己在 `0038b06d/0038b074` 读 `[npc+0x238]`/`[npc+0x240]`,并在 `0038b099 test esi,esi;
+  je` 处对"数量为 0"提前返回——**它拿到什么就搬什么**,没有"槽位为空则换表"这一步。
+
+**这就是本轮的主结论**:`numHeadParts > 0` 但表里没有一张能当头的脸部件时,引擎既画不出头,
+也**永不回退**到种族的表。`0` 在这里不是「没有」,而是「用种族的」。
+
+### 164.2 为什么只有自定义种族落进这一格
+
+原版头部件是 `Skyrim.esm` 里人人都有的一条记录,原版种族的 actor 记录本来就带完整列表;
+自定义种族的头部件是它自己插件的记录,而且把头部列表声明为 overlay 的种族
+(`RACE_DATA::Flag::kOverlayHeadPartList`,`1 << 26`)会把**基础头留在种族上**,只把附加件放进
+actor 记录。两种情况在接收端都表现为「数量 > 0、没有 `kFace`(type 1)部件」:表非空,头不可画。
+
+已核对过的、本轮**不需要再论证**的既有事实(避免下一轮重复):
+
+- 发送端没有少发:`TESNPC::ChangeFlags` 里 `kFace = 1 << 11`、`kRace = 1 << 25`,
+  ST 对玩家调的 `MarkChanged(0x2000800)` 正好是两者并集。
+- `1.7.1` 与当前的收发代码逐字相同(`git show v1.7.1:Code/client/Games/Forms.cpp` 等),
+  数据形态没有变化;差异只能来自接收端如何用这批数据,或运行时版本(AE vs 1.5.97)。
+- 写开关的地址是对的:`RVA 0x1DEA028` 的 `Setting` 结构 `+0x8 = 01`、`+0x10` 指向
+  `"bUseFaceGenPreprocessedHeads:General"`,即 `0x1DEA030` 就是消费者 `0x363e38` 读的那个字节。
+
+### 164.3 布局与枚举(全部 1.5.97,可用 CommonLibSSE 头核对)
+
+| 结构 | 偏移 | 字段 |
+| --- | --- | --- |
+| `TESNPC` | 0x1C8 | `headRelatedData`(`hairColor` +0 / `faceDetails` +8) |
+| | 0x1F0 | `faceNPC` |
+| | 0x238 / 0x240 | `headParts` / `numHeadParts`(uint8) |
+| | 0x258 / 0x260 | `faceData`(仓库名 `faceMorphs`)/ `tintLayers` |
+| `TESRace` | 0xE8 / +0x20 | `RACE_DATA` / `flags` → 绝对 **0x108** |
+| | 0x4A8 | `faceRelatedData[SEXES::kTotal]` |
+| `FaceRelatedData` | +0xC0 | `headParts`(`BSTArray<BGSHeadPart*>*`) |
+| `BGSHeadPart` | 0x6C | `type`(`HeadPartType::kFace == 1`) |
+| | 0x70 | `extraParts`(+ `Flag::kIsExtraPart = 1 << 3`) |
+
+`kOverlayHeadPartList = 1 << 26`、`kOverrideHeadPartList = 1 << 27` 都在 `RACE_DATA::Flag`。
+来源:`CommonLibSSE-NG` 的 `RE/T/TESRace.h`、`RE/B/BGSHeadPart.h`;与仓库
+`Code/client/Games/Skyrim/Forms/TESNPC.h` 里的四个 `static_assert`(0x1C0/0x1F0/0x246/0x250)一致。
+
+### 164.4 本轮改动
+
+1. `Code/client/Games/Forms.cpp`:`TESNPC::Create` 在 `Deserialize` 之后调用
+   `RepairWireHeadParts`。**原地**压缩 null 槽位(只重排 form 自己持有的指针,计数改成压缩后的数,
+   **不分配、不释放**——数组随 form 释放,另起一次分配就是双重释放),压缩后若没有 `kFace` 部件,
+   把 `headpartsCount` 置 0,让引擎按它自己的规则用种族表。两条 `warn` 分别记录
+   「几条没解析出来」与「没有脸部件,回退种族表」。
+2. `Code/client/Components/RemoteFaceGenWatch.h`(新增,已 `#include` 进 `Components.h`):
+   `kRequestBudget = 4`、`kFramesBetweenRequests = 20`、`RequestsSent`、`FramesToWait`。
+3. `Code/client/Services/Generic/CharacterService.cpp`:
+   - `RunRemoteUpdates` 里原来那一次 `QueueUpdate()` 保留(仍在 `remove<WaitingFor3D>` 之前),
+     紧接着 `emplace_or_replace<RemoteFaceGenWatch>`,并把它第一段冷却设满 20 帧;
+   - 每帧 `OnUpdate` 在 `RunRemoteUpdates()` **之后**调 `UpdateRemoteFaceGenWatch()`:
+     `GetFaceGenNiNode()->children` 非空即收工(重试过才打一行 `info`),否则冷却到期就再
+     `QueueUpdate()`;预算用尽时 `ReportWireActorAppearance()` 打一次性 `warn` 并移除组件。
+4. `Tools/Scripts/check_facegen_scope.py`:判据 7 → 9 条(见 `§164.5`)。
+
+**回退的代价,必须一起记住**(否则下一轮会把「换了默认头」当成新 bug):
+
+- 计数置 0 之后,引擎用的是**种族**的整张头部件表,所以 actor 记录里那些附加件(overlay 表里的
+  耳、角、装饰)不再被画出来——从「没有头」变成「种族默认的头」。这是有意选的:不分配、不释放,
+  只改一个字节,引擎随 form 释放数组的路径完全不变。
+- ST 自己的 tint 通道读的是 `TESNPC::GetHeadPart(1)`(`FaceGenSystem::Update` 用它找头部几何),
+  计数为 0 时它返回 null,于是该 actor 的 `FaceTints` **不再被应用**,头的肤色来自种族默认贴图。
+  头可见但配色可能不对,是这一步的已知取舍;要修得让 `GetHeadPart` 也能查种族表,那需要
+  `TESRace::faceRelatedData`(0x4A8 → +0xC0 的 `BSTArray`)的布局断言,本轮不做。
+
+### 164.5 门禁新增的两条(为什么必须写死)
+
+- 第 8 条:修复必须(在 `Deserialize` 之后、压缩 null、无脸部件时清零计数、出现 `hasFacePart`
+  检测、**不含 `Memory::`**)——因为「另起一次分配」与「不压缩」都会静默回到没头,而两者的现场
+  都是一句「头没了」。
+- 第 9 条:`RemoteFaceGenWatch.h` 必须存在且有预算常量/帧间隔/`RequestsSent`;
+  `UpdateRemoteFaceGenWatch` 必须再 `QueueUpdate()`、必须比较预算、必须移除自己、必须报告;
+  `RunRemoteUpdates` 必须挂上它;`OnUpdate` 里的调用必须**晚于** `RunRemoteUpdates()`。
+
+### 164.6 还没证实的,以及下一次日志怎么读
+
+本轮的两条机制是静态读数,**没有实机证据**(本机无编译器、无自定义种族插件)。`warn` 行的读法:
+
+- `NPC ..... X of Y head part(s) ... did not resolve` + `head parts 0/Y` → 接收端一条都没解析出来,
+  下一个嫌疑是 form id 解析/插件差异,不是 facegen。
+- `none of the N head part(s) ... is a face part` → overlay 表命中,已回退种族表;若头仍透明,
+  说明种族表里也没有 `kFace` 部件 → 嫌疑转向种族记录/插件本身是否在接收端完整。
+- `head parts N/N` + `children 0` + `bUseFaceGenPreprocessedHeads 1` → 请求仍未落到实处
+  (3D ready byte 或 pass 时机),watch 的 4 次预算已用完,下一次要动的是请求点而不是表。
+- `children > 0` 但头依然透明 → 几何已经在场,问题在材质/tint/几何(§38.4 已论证 tint 只作用于
+  已存在的几何),不要再从 facegen 开关找。
+- `bUseFaceGenPreprocessedHeads -1` → 这台机器上 INI 走不到(`GetSetting` 返回空),
+  与同一 session 里那行 `SetRemoteFaceGenForce: ... at 0x...` 的 `info` 对照即可定性。
+
+### 164.7 复现与取证
+
+```powershell
+# 反汇编(必须传第三个参数,否则读的是 dll)
+python D:/sktest/_logs/pe.py 0x650df0 0x650e60 "D:/game/SkyrimSE/SkyrimSE.exe"
+python D:/sktest/_logs/pe.py 0x363de0 0x363f10 "D:/game/SkyrimSE/SkyrimSE.exe"
+python D:/sktest/_logs/pe.py 0x388480 0x388600 "D:/game/SkyrimSE/SkyrimSE.exe"
+python D:/sktest/_logs/pe.py 0x38b040 0x38b0d0 "D:/game/SkyrimSE/SkyrimSE.exe"
+
+# 日志判据
+Select-String -Path D:/sktest/_logs/tp_client.log -Pattern 'RepairWireHeadParts|head of actor|head still missing|no face head part|did not resolve'
+
+# 门禁
+cd D:/sktest/SkyrimTogetherNext; python Tools/Scripts/check_facegen_scope.py
+```
+
+### 164.8 教训
+
+1. **一个数字字段可以同时是「用哪张表」的开关**,而 `0` 的含义可能是「用别人的」,不是「没有」。
+   看到 `if (count == 0) fallback(...)` 就要问:非 0 但内容为空时,有没有第二条兜底?
+2. **引擎自己的兜底决定了「开关类」假设的上限**。`0x363de0` 在烘焙失败后仍落到运行时生成,
+   所以「开关 = 唯一原因」这类结论必须先走完所有分支再下。
+3. **「只影响一类对象」的观测是最强的线索**。原版种族好、自定义种族坏,应当去比两类对象的
+   *数据形态*(表的内容、表的声明方式),而不是先去比版本。
+4. **修不变量必须落到门禁**。压缩 null、无脸部件清零、不许分配、watch 有预算且会移除自己——
+   这四条里任何一条被下一轮「顺手简化」掉,现象都会回到一句「头看不见」。

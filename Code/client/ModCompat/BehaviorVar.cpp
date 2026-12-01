@@ -36,8 +36,10 @@
 #include <Camera/TESCamera.h> // Camera 1st person is only in Skyrim?
 #include <Camera/PlayerCamera.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <thread>
 std::mutex mutex_lock;
 
@@ -119,12 +121,16 @@ void ProcessVariableSet(
         }
 
         if (found == acReverseMap.end())
-            spdlog::warn(__FUNCTION__ ": unable to find variable {} in any of the common misspellings", item);
+            // aLogLevel used to be accepted and then ignored, so every caller
+            // got a warning no matter what it asked for. Merged replacers seed
+            // from several original descriptors and routinely miss variables
+            // this actor does not have; that is expected there, not a warning.
+            spdlog::log(aLogLevel, __FUNCTION__ ": unable to find variable {} in any of the common misspellings", item);
         else
         {
             aVariableSet.insert(found->second);
             if (item != found->first)
-                spdlog::warn(__FUNCTION__ ": misspelled variable {} corrected to {}", item, found->first);
+                spdlog::log(aLogLevel, __FUNCTION__ ": misspelled variable {} corrected to {}", item, found->first);
         }
     }
 }
@@ -148,7 +154,8 @@ void BehaviorVar::SeedAnimationVariables(
     TiltedPhoques::Map<TiltedPhoques::String, uint32_t>& acReverseMap,
     TiltedPhoques::Set<uint32_t>& aBoolVars,
     TiltedPhoques::Set<uint32_t>& aFloatVars,
-    TiltedPhoques::Set<uint32_t>& aIntVars)
+    TiltedPhoques::Set<uint32_t>& aIntVars,
+    spdlog::level::level_enum aLogLevel)
 {
     auto& origVars = BehaviorVarsMap::getInstance();
 
@@ -178,9 +185,9 @@ void BehaviorVar::SeedAnimationVariables(
             intVarNames.push_back(strValue);
 
     // Process each set of variables
-    ProcessVariableSet(acReverseMap, aBoolVars, boolVarNames, spdlog::level::level_enum::err);
-    ProcessVariableSet(acReverseMap, aFloatVars, floatVarNames, spdlog::level::level_enum::err);
-    ProcessVariableSet(acReverseMap, aIntVars, intVarNames, spdlog::level::level_enum::err);
+    ProcessVariableSet(acReverseMap, aBoolVars, boolVarNames, aLogLevel);
+    ProcessVariableSet(acReverseMap, aFloatVars, floatVarNames, aLogLevel);
+    ProcessVariableSet(acReverseMap, aIntVars, intVarNames, aLogLevel);
 }
 
 // Syntax for a signature is [!]sig1[,[!]sig2]... Must be at least one. Each signature var possibly negated
@@ -197,14 +204,21 @@ const TiltedPhoques::Vector<TiltedPhoques::String> BehaviorVar::TokenizeBehavior
 
     do
     {
-        if (acSignature[offset] == '!')
+        if (offset < acSignature.size() && acSignature[offset] == '!')
         {
             offset++;
             retVal.push_back(notVal);
         }
 
         commaPos = acSignature.find(',', offset);
-        retVal.push_back(acSignature.substr(offset, commaPos));
+        // substr's second argument is a LENGTH, not an end position. Passing
+        // commaPos made every token after the first one swallow its comma and
+        // the rest of the line ("a,b,c" produced "a", "b,c", "c"), so a
+        // signature with three or more variables could never match anything:
+        // the middle token is not a variable name. Both the replacer matching
+        // and the ambiguity check use this, so Bear and Mammoth were silently
+        // dead replacers until this was fixed.
+        retVal.push_back(acSignature.substr(offset, commaPos == std::string::npos ? std::string::npos : commaPos - offset));
         offset = commaPos + 1;
 
     } while (commaPos != std::string::npos);
@@ -213,7 +227,7 @@ const TiltedPhoques::Vector<TiltedPhoques::String> BehaviorVar::TokenizeBehavior
 }
 const AnimationGraphDescriptor* BehaviorVar::ConstructModdedDescriptor(
     const uint64_t acNewHash,
-    const Replacer& acReplacer,
+    const TiltedPhoques::Vector<const Replacer*>& acReplacers,
     TiltedPhoques::Map<TiltedPhoques::String, uint32_t>& acReverseMap)
 {
     // Build the set of BehaviorVar strings as sets (not vectors) to eliminate dups
@@ -221,68 +235,77 @@ const AnimationGraphDescriptor* BehaviorVar::ConstructModdedDescriptor(
     TiltedPhoques::Set<uint32_t> floatVar;
     TiltedPhoques::Set<uint32_t> intVar;
 
-    // If we can find the original behavior that is being modded,
-    // get the descriptor and seed the behavior vars with it.
-    // That way mod developers only need to know what vars their
-    // mod adds, they don't have to know what the STR devs picked
-    const AnimationGraphDescriptor* pTmpGraph = nullptr;
-    if (acReplacer.origHash && (pTmpGraph = AnimationGraphDescriptorManager::Get().GetDescriptor(acReplacer.origHash)))
+    // Every matched replacer contributes. Each one matched because the actor's
+    // behavior carries its signature variable, and every variable is filtered
+    // against the actor's own variable map below, so a variable this actor does
+    // not have is never added. Seeding from only the first match - which is what
+    // this did, and why a merged quadruped behavior came out with the Cow
+    // descriptor - silently stopped syncing every state the other matches knew
+    // about.
+    const bool merged = acReplacers.size() > 1;
+    // Missing variables are an error for a single, deliberately chosen original
+    // behavior and expected noise for a merged set: the other candidates'
+    // variables are exactly the ones this actor may not have.
+    const auto seedLevel = merged ? spdlog::level::debug : spdlog::level::err;
+
+    size_t seeded = 0;
+    for (const Replacer* pReplacer : acReplacers)
     {
-        SeedAnimationVariables(acReplacer.origHash, pTmpGraph, acReverseMap, boolVar, floatVar, intVar);
-        spdlog::info(
-            __FUNCTION__ ": Original game descriptor with hash {} has {} boolean, {} float, {} integer behavior vars",
-            acReplacer.origHash,
-            boolVar.size(),
-            floatVar.size(),
-            intVar.size());
+        if (pReplacer == nullptr)
+            continue;
+
+        // If we can find the original behavior that is being modded,
+        // get the descriptor and seed the behavior vars with it.
+        // That way mod developers only need to know what vars their
+        // mod adds, they don't have to know what the STR devs picked
+        const AnimationGraphDescriptor* pTmpGraph = nullptr;
+        if (pReplacer->origHash &&
+            (pTmpGraph = AnimationGraphDescriptorManager::Get().GetDescriptor(pReplacer->origHash)))
+        {
+            SeedAnimationVariables(pReplacer->origHash, pTmpGraph, acReverseMap, boolVar, floatVar, intVar, seedLevel);
+            ++seeded;
+            spdlog::debug(
+                __FUNCTION__ ": {} (original hash {}) has seeded {} boolean, {} float, {} integer behavior vars",
+                pReplacer->creatureName,
+                pReplacer->origHash,
+                boolVar.size(),
+                floatVar.size(),
+                intVar.size());
+        }
+
+        // Check requested behavior vars for those that ARE legit
+        // behavior vars for this Actor AND are not yet synced
+        auto addRequested = [&](const TiltedPhoques::Vector<TiltedPhoques::String>& acNames,
+                                TiltedPhoques::Set<uint32_t>& aTarget,
+                                const char* acpKind)
+        {
+            int added = 0;
+            for (const auto& item : acNames)
+            {
+                const auto found = acReverseMap.find(item);
+                if (found != acReverseMap.end() && aTarget.find(found->second) == aTarget.end())
+                {
+                    aTarget.insert(found->second);
+                    ++added;
+                    spdlog::debug("    {} added to sync ({} variables)", item, acpKind);
+                }
+            }
+            if (added)
+                spdlog::debug(__FUNCTION__ ": {} added {} {} variable(s) to sync",
+                              pReplacer->creatureName, added, acpKind);
+        };
+
+        addRequested(pReplacer->syncBooleanVar, boolVar, "boolean");
+        addRequested(pReplacer->syncFloatVar, floatVar, "float");
+        addRequested(pReplacer->syncIntegerVar, intVar, "integer");
     }
 
-    // Check requested behavior vars for those that ARE legit
-    // behavior vars for this Actor AND are not yet synced
-    int foundCount = 0;
-    for (auto& item : acReplacer.syncBooleanVar)
-    {
-        bool found = acReverseMap.find(item) != acReverseMap.end();
-        if (found && boolVar.find(acReverseMap[item]) == boolVar.end())
-        {
-            if (foundCount++ == 0)
-                spdlog::info("Boolean variables added to sync:");
-            boolVar.insert(acReverseMap[item]);
-            spdlog::info("    {}", item);
-        }
-    }
-    if (foundCount)
-        spdlog::info("Now have {} boolVar descriptors after searching {} BehavivorVar strings", boolVar.size(), acReplacer.syncBooleanVar.size());
-
-    foundCount = 0;
-    for (auto& item : acReplacer.syncFloatVar)
-    {
-        bool found = acReverseMap.find(item) != acReverseMap.end();
-        if (found && floatVar.find(acReverseMap[item]) == floatVar.end())
-        {
-            if (foundCount++ == 0)
-                spdlog::info("Float variables added to sync:");
-            floatVar.insert(acReverseMap[item]);
-            spdlog::info("    {}", item);
-        }
-    }
-    if (foundCount)
-        spdlog::info("Now have {} floatVar descriptors after searching {} BehavivorVar strings", floatVar.size(), acReplacer.syncFloatVar.size());
-
-    foundCount = 0;
-    for (auto& item : acReplacer.syncIntegerVar)
-    {
-        bool found = acReverseMap.find(item) != acReverseMap.end();
-        if (found && intVar.find(acReverseMap[item]) == intVar.end())
-        {
-            if (foundCount++ == 0)
-                spdlog::info("Int variables added to sync:");
-            intVar.insert(acReverseMap[item]);
-            spdlog::info("    {}", item);
-        }
-    }
-    if (foundCount)
-        spdlog::info(__FUNCTION__ ": now have {} intVar descriptors after searching {} BehavivorVar strings", intVar.size(), acReplacer.syncIntegerVar.size());
+    // One summary per descriptor instead of a block of per-variable info lines
+    // per candidate: a cell full of modded creatures used to fill the log with
+    // these while the game was loading.
+    spdlog::info(__FUNCTION__ ": descriptor for hash {} built from {} replacer(s) / {} original descriptor(s): "
+                               "{} boolean, {} float, {} integer variables",
+                 acNewHash, acReplacers.size(), seeded, boolVar.size(), floatVar.size(), intVar.size());
 
     // We need the sets sorted, and TiltedPhoques::Set is not. Copying to an std::set
     // isn't the most efficient approach, but it is simple and doesn't happen often enough
@@ -421,52 +444,77 @@ const AnimationGraphDescriptor* BehaviorVar::Patch(BSAnimationGraphManager* apMa
             matchedReplacers.push_back(i);
     }
 
-    switch (matchedReplacers.size())
+    if (matchedReplacers.empty())
     {
-    case 0:
         spdlog::warn(
             __FUNCTION__ ": no original behavior found for behavior hash {:x} (found on formID {:x}), adding to fail list",
             hash,
             hexFormID);
         FailList(hash);
         return nullptr;
-
-    case 1: break;
-
-    default:
-        spdlog::critical(__FUNCTION__ ": multiple behavior replacers have the same signature, this must be corrected:");
-        for (auto& item : matchedReplacers)
-            spdlog::critical("   {}", behaviorPool[item].creatureName);
-        spdlog::warn("Multiple behavior replacers have the same signature, choosing the first one.");
-        break;
     }
 
-    auto& foundRep = behaviorPool[matchedReplacers[0]];
-    spdlog::info(
-        __FUNCTION__ ": found match, behavior hash {:x} (found on formID {:x}) has original behavior {} signature {}",
-        hash,
-        hexFormID,
-        foundRep.creatureName,
-        foundRep.signatureVar);
+    TiltedPhoques::Vector<const Replacer*> matched;
+    matched.reserve(matchedReplacers.size());
+    for (const size_t index : matchedReplacers)
+        matched.push_back(&behaviorPool[index]);
+
+    if (matched.size() == 1)
+    {
+        spdlog::info(
+            __FUNCTION__ ": found match, behavior hash {:x} (found on formID {:x}) has original behavior {} signature {}",
+            hash,
+            hexFormID,
+            matched[0]->creatureName,
+            matched[0]->signatureVar);
+    }
+    else
+    {
+        // Not an error: a behavior that carries several animals' state machines
+        // (merged quadruped behaviors are the common case) legitimately holds
+        // every one of their signature variables. Picking one of them dropped
+        // everything only the others knew about; they are merged now. One line
+        // per behavior hash - this used to print every candidate name at
+        // critical level, which filled the log of a cell full of modded animals.
+        std::string names;
+        for (const Replacer* pReplacer : matched)
+        {
+            if (!names.empty())
+                names += ", ";
+            names += pReplacer->creatureName.c_str();
+            spdlog::debug("    candidate {}", pReplacer->creatureName);
+        }
+        spdlog::info(
+            __FUNCTION__ ": behavior hash {:x} (found on formID {:x}) matches {} replacers ({}); merging their descriptors",
+            hash,
+            hexFormID,
+            matched.size(),
+            names);
+    }
 
     // Save the new hash for the actor. Save copies of the new hash when humanoids (Master_Behavior)
     // or dragons (BHR_Master) are modified. The humanoid hash is used to return from beast mode
     // (werewolf or vampire), and the dragon hash is used to implement an IsDragon() primitive.
+    // A merged set can contain either (or both), so every match is checked rather than only
+    // the first one.
     pExtendedActor->GraphDescriptorHash = hash;
-    switch (foundRep.origHash)
+    for (const Replacer* pReplacer : matched)
     {
-    case AnimationGraphDescriptor_Master_Behavior::m_key:
-        m_humanoidGraphDescriptorHash = hash;
-        spdlog::info(__FUNCTION__ ": captured modified Master_Behavior hash {:X}", hash);
-        break;
-
-    case AnimationGraphDescriptor_BHR_Master::m_key:
-        m_dragonGraphDescriptorHash = hash;
-        spdlog::info(__FUNCTION__ ": captured modified BHR_Master (dragon) hash {:X}", hash);
-        break;
+        if (pReplacer->origHash == AnimationGraphDescriptor_Master_Behavior::m_key)
+        {
+            m_humanoidGraphDescriptorHash = hash;
+            spdlog::info(__FUNCTION__ ": captured modified Master_Behavior hash {:X} (via {})", hash,
+                         pReplacer->creatureName);
+        }
+        else if (pReplacer->origHash == AnimationGraphDescriptor_BHR_Master::m_key)
+        {
+            m_dragonGraphDescriptorHash = hash;
+            spdlog::info(__FUNCTION__ ": captured modified BHR_Master (dragon) hash {:X} (via {})", hash,
+                         pReplacer->creatureName);
+        }
     }
 
-    return ConstructModdedDescriptor(hash, foundRep, reverseMap);
+    return ConstructModdedDescriptor(hash, matched, reverseMap);
 }
 
 // Check if the behavior hash is on the failed liist
@@ -682,9 +730,10 @@ TiltedPhoques::Vector<uint64_t> BehaviorVar::SignatureMatches(const uint64_t acH
     auto tokens = TokenizeBehaviorSig(acSignature);
     for (size_t i = 0; i < hashes.size(); i++)
     {
-        if (hashes[i] == acHash)
-            continue;
-
+        // acHash itself is deliberately NOT skipped. The caller has to know
+        // whether the signature matches the behavior it was written for at all;
+        // skipping it made "matches nothing" indistinguishable from "no other
+        // behavior matched", so a typo in a signature file was never reported.
         auto found = true;
         for (auto titer = tokens.begin(); found && titer < tokens.end(); titer++)
         {
@@ -734,27 +783,58 @@ void BehaviorVar::Init()
     {
         static size_t firsttime = 0;
 
-        auto matches = SignatureMatches(signature.origHash, signature.signatureVar);
-        switch (matches.size())
+        // Without a hash file there is no original behavior to compare against;
+        // such a replacer is legitimate (it just cannot inherit STR's variable
+        // list), so it must not be reported as a failure.
+        if (signature.origHash == 0)
         {
-        case 0: spdlog::critical(__FUNCTION__ ": failure to find self in behaviorPool, {}", signature.creatureName);
-        case 1: break;
+            spdlog::debug(__FUNCTION__ ": {} has no original hash, signature check skipped", signature.creatureName);
+            continue;
+        }
 
-        default:
-            if (firsttime++ == 0)
-                spdlog::warn(__FUNCTION__ ": some creatures have ambiguous signatures. This is expected for now,\n"
-                                          "    but a modder must create a unique signature in their mod.");
+        auto matches = SignatureMatches(signature.origHash, signature.signatureVar);
 
-            spdlog::warn(__FUNCTION__ ": {} signature {} matches:", signature.creatureName, signature.signatureVar);
-            for (auto hash : matches)
-            {
-                auto iter = std::find(behaviorPool.begin(), behaviorPool.end(), hash);
-                if (iter < behaviorPool.end())
-                    spdlog::warn("    {}", std::find(behaviorPool.begin(), behaviorPool.end(), hash)->creatureName);
-                else
-                    spdlog::warn("    {}: unable to find creature name for this hash, likely typo in SkyrimTogetherReborn tree", hash);
-            }
-            break;
+        const bool selfFound = std::find(matches.begin(), matches.end(), signature.origHash) != matches.end();
+        const size_t others = matches.size() - (selfFound ? 1 : 0);
+
+        if (!selfFound)
+        {
+            // The signature names a variable the original behavior does not
+            // have, so no modded actor built on that behavior can ever match it:
+            // the replacer is dead weight. This is a data problem - either the
+            // signature file names a variable that does not exist, or the
+            // generated variable table does not know it under that name - and it
+            // is exactly what the old check could not report, because it skipped
+            // the behavior being checked before counting matches.
+            spdlog::warn(__FUNCTION__ ": {} signature {} matches no original behavior; "
+                                       "a signature variable is missing from that behavior's variable table",
+                         signature.creatureName, signature.signatureVar);
+            continue;
+        }
+
+        if (others == 0)
+            continue;
+
+        if (firsttime++ == 0)
+            spdlog::warn(__FUNCTION__ ": some creatures have ambiguous signatures. This is expected for now,\n"
+                                      "    but a modder must create a unique signature in their mod.");
+
+        // The colliding creature is named in this line; the rest of the list is
+        // debug. Every one of the eight vanilla quadruped signatures overlaps a
+        // handful of others, so listing them at warning level cost ~100 lines on
+        // every single startup and said the same thing each time.
+        spdlog::warn(__FUNCTION__ ": {} signature {} also matches {} other behavior(s)", signature.creatureName,
+                     signature.signatureVar, others);
+        for (auto hash : matches)
+        {
+            if (hash == signature.origHash)
+                continue;
+
+            auto iter = std::find(behaviorPool.begin(), behaviorPool.end(), hash);
+            if (iter < behaviorPool.end())
+                spdlog::debug("    {}", iter->creatureName);
+            else
+                spdlog::debug("    {}: unable to find creature name for this hash, likely typo in SkyrimTogetherReborn tree", hash);
         }
     }
 }

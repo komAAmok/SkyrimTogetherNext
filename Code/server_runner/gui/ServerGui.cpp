@@ -39,6 +39,10 @@
 // the telemetry block below deliberately avoids reaching into GameServer.h.
 #include "../../server_ui/src/core/ServerCore.h"
 
+// The same string table the ImGui dashboard uses. Two front ends, one table: a
+// second copy of the labels would drift the first time one of them changed.
+#include "../../server_ui/src/i18n/Localization.h"
+
 // telemetry exports from STServer.dll (see Code/server/main.cpp) - the gui
 // must not reach into GameServer.h directly, its include chain drags the
 // whole server + TiltedConnect header world along
@@ -55,7 +59,6 @@ namespace fs = std::filesystem;
 namespace
 {
 constexpr wchar_t kClassName[] = L"STRServerGui";
-constexpr wchar_t kWindowTitle[] = L"Skyrim Together Next Server";
 
 constexpr COLORREF kBackground = RGB(24, 26, 32);
 constexpr COLORREF kText = RGB(226, 230, 236);
@@ -63,6 +66,41 @@ constexpr COLORREF kText = RGB(226, 230, 236);
 constexpr UINT_PTR kTimerId = 1;
 constexpr UINT kTimerMs = 500;
 constexpr UINT kRefreshMsg = WM_APP + 1; // posted by the server thread
+
+// The string table is UTF-8; every Win32 call here takes the W variant, so each
+// label is converted once per update - a handful of short strings per tick.
+std::wstring Utf8ToWide(const char* acpText)
+{
+    if (acpText == nullptr || *acpText == '\0')
+        return std::wstring();
+
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, acpText, -1, nullptr, 0);
+    if (needed <= 1)
+        return std::wstring();
+
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    const int written = MultiByteToWideChar(CP_UTF8, 0, acpText, -1, out.data(), needed);
+    if (written <= 1)
+        return std::wstring();
+
+    out.resize(static_cast<size_t>(written - 1));
+    return out;
+}
+
+std::wstring TrW(const serverui::l10n::Text aText)
+{
+    return Utf8ToWide(serverui::l10n::Tr(aText));
+}
+
+// Segoe UI carries no CJK glyphs. Windows' font linking usually substitutes one,
+// but its spacing differs from the Latin text next to it; asking for a CJK UI
+// face up front keeps the Chinese panel looking like a Windows dialog. A host
+// without the face still falls back through GDI's own substitution.
+const wchar_t* UiFontFace()
+{
+    return serverui::l10n::Current() == serverui::l10n::Language::ChineseSimplified ? L"Microsoft YaHei UI"
+                                                                                   : L"Segoe UI";
+}
 
 struct GuiState
 {
@@ -119,18 +157,27 @@ void StartServerThread(int argc, char** argv)
     }
 
     g_gui->startedAt = std::chrono::steady_clock::now();
-    g_gui->serverThread = std::thread([argc, argv]() {
-        AppendLogLine(L"server: starting");
+
+    // Resolved on the UI thread and captured: the string table's language is a
+    // plain global that EnsureInitialized() fills in, and this lambda runs next to
+    // that init. Three strings are known before the thread starts, so there is no
+    // reason for the worker to read the table at all.
+    const std::wstring logStarting = TrW(serverui::l10n::Text::GuiLogStarting);
+    const std::wstring logRunning = TrW(serverui::l10n::Text::GuiLogRunning);
+    const std::wstring logStopped = TrW(serverui::l10n::Text::GuiLogStopped);
+
+    g_gui->serverThread = std::thread([argc, argv, logStarting, logRunning, logStopped]() {
+        AppendLogLine(logStarting);
 
         auto runner = std::make_unique<DediRunner>(argc, argv);
-        AppendLogLine(L"server: running (port and settings are logged to the console file)");
+        AppendLogLine(logRunning);
         runner->RunGSThread();
         // runner intentionally leaks its shutdown here; process exit cleans up
 
         if (g_gui)
         {
             g_gui->serverRunning.store(false);
-            AppendLogLine(L"server: stopped");
+            AppendLogLine(logStopped);
             PostMessageW(g_gui->window, kRefreshMsg, 0, 0);
         }
     });
@@ -141,7 +188,7 @@ void StopServerThread()
     if (!g_gui->serverRunning.load())
         return;
 
-    AppendLogLine(L"server: stop requested");
+    AppendLogLine(TrW(serverui::l10n::Text::GuiLogStopRequested));
     RequestServerShutdown();
 }
 
@@ -151,7 +198,9 @@ void FormatUptime(wchar_t* aBuffer, size_t aSize)
         std::chrono::steady_clock::now() - g_gui->startedAt).count();
 
     const auto h = secs / 3600, m = (secs % 3600) / 60, s = secs % 60;
-    swprintf_s(aBuffer, aSize, L"Uptime:  %02dh %02dm %02ds", static_cast<unsigned>(h), static_cast<unsigned>(m), static_cast<unsigned>(s));
+    const std::wstring label = TrW(serverui::l10n::Text::Uptime);
+    swprintf_s(aBuffer, aSize, L"%s:  %02dh %02dm %02ds", label.c_str(), static_cast<unsigned>(h),
+               static_cast<unsigned>(m), static_cast<unsigned>(s));
 }
 
 void UpdateLabels()
@@ -160,12 +209,20 @@ void UpdateLabels()
         return;
 
     const bool running = g_gui->serverRunning.load();
-    SetWindowTextW(g_gui->statusLabel, running ? L"Status:  Running"
-                                               : (g_gui->startRequested.load() ? L"Status:  Stopped (restart the app to run again)"
-                                                                               : L"Status:  Stopped"));
+
+    const std::wstring statusLabel = TrW(serverui::l10n::Text::GuiStatus);
+    const std::wstring stateText = running ? TrW(serverui::l10n::Text::StateRunning)
+                                           : (g_gui->startRequested.load()
+                                                  ? TrW(serverui::l10n::Text::GuiStoppedRestart)
+                                                  : TrW(serverui::l10n::Text::StateStopped));
+
+    wchar_t status[160]{};
+    swprintf_s(status, L"%s:  %s", statusLabel.c_str(), stateText.c_str());
+    SetWindowTextW(g_gui->statusLabel, status);
 
     wchar_t players[64]{};
-    swprintf_s(players, L"Players:  %u", running ? QueryPlayerCount() : 0u);
+    const std::wstring playersLabel = TrW(serverui::l10n::Text::Players);
+    swprintf_s(players, L"%s:  %u", playersLabel.c_str(), running ? QueryPlayerCount() : 0u);
     SetWindowTextW(g_gui->playersLabel, players);
 
     EnableWindow(g_gui->startBtn, !running && !g_gui->startRequested.load());
@@ -209,23 +266,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         g_gui = static_cast<GuiState*>(cs->lpCreateParams);
 
-        g_gui->statusLabel = CreateWindowExW(0, L"STATIC", L"Status:  Stopped",
-            WS_CHILD | WS_VISIBLE | SS_LEFT, 20, 18, 200, 22, hWnd, nullptr, nullptr, nullptr);
-        g_gui->playersLabel = CreateWindowExW(0, L"STATIC", L"Players:  0",
-            WS_CHILD | WS_VISIBLE | SS_LEFT, 230, 18, 140, 22, hWnd, nullptr, nullptr, nullptr);
+        // Status gets 400 px: "Stopped (restart the app to run again)" and its
+        // Chinese counterpart both overflowed the old 200 px strip and were cut
+        // off mid-word. The window was widened to match, see RunGui below.
+        g_gui->statusLabel = CreateWindowExW(0, L"STATIC", L"",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 20, 18, 400, 22, hWnd, nullptr, nullptr, nullptr);
+        g_gui->playersLabel = CreateWindowExW(0, L"STATIC", L"",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 430, 18, 110, 22, hWnd, nullptr, nullptr, nullptr);
 
-        g_gui->startBtn = CreateWindowExW(0, L"BUTTON", L"Start",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 400, 14, 90, 28, hWnd, reinterpret_cast<HMENU>(1), nullptr, nullptr);
-        g_gui->stopBtn = CreateWindowExW(0, L"BUTTON", L"Stop",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_DISABLED, 500, 14, 90, 28, hWnd, reinterpret_cast<HMENU>(2), nullptr, nullptr);
-        g_gui->configBtn = CreateWindowExW(0, L"BUTTON", L"Edit config",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 600, 14, 120, 28, hWnd, reinterpret_cast<HMENU>(3), nullptr, nullptr);
+        g_gui->startBtn = CreateWindowExW(0, L"BUTTON", TrW(serverui::l10n::Text::Start).c_str(),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 550, 14, 90, 28, hWnd, reinterpret_cast<HMENU>(1), nullptr, nullptr);
+        g_gui->stopBtn = CreateWindowExW(0, L"BUTTON", TrW(serverui::l10n::Text::GuiStop).c_str(),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_DISABLED, 650, 14, 90, 28, hWnd, reinterpret_cast<HMENU>(2), nullptr, nullptr);
+        g_gui->configBtn = CreateWindowExW(0, L"BUTTON", TrW(serverui::l10n::Text::GuiEditConfig).c_str(),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 750, 14, 120, 28, hWnd, reinterpret_cast<HMENU>(3), nullptr, nullptr);
 
         g_gui->logView = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY, 20, 60, 700, 380, hWnd, nullptr, nullptr, nullptr);
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY, 20, 60, 840, 380, hWnd, nullptr, nullptr, nullptr);
 
         HFONT font = CreateFontW(18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, UiFontFace());
         for (HWND h : {g_gui->statusLabel, g_gui->playersLabel, g_gui->logView, g_gui->startBtn, g_gui->stopBtn, g_gui->configBtn})
             SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         break;
@@ -320,36 +380,40 @@ void CoreUpdateLabels()
     const serverui::CoreSnapshot snap = g_coreGui->core->Snapshot();
 
     // State
-    const wchar_t* stateText = L"Stopped";
+    serverui::l10n::Text stateKey = serverui::l10n::Text::StateStopped;
     switch (snap.state)
     {
-    case serverui::RunState::Starting: stateText = L"Starting"; break;
-    case serverui::RunState::Running: stateText = L"Running"; break;
-    case serverui::RunState::Stopping: stateText = L"Stopping"; break;
+    case serverui::RunState::Starting: stateKey = serverui::l10n::Text::StateStarting; break;
+    case serverui::RunState::Running: stateKey = serverui::l10n::Text::StateRunning; break;
+    case serverui::RunState::Stopping: stateKey = serverui::l10n::Text::StateStopping; break;
     case serverui::RunState::Stopped:
-    default: stateText = L"Stopped"; break;
+    default: stateKey = serverui::l10n::Text::StateStopped; break;
     }
+    const std::wstring stateText = TrW(stateKey);
 
     const uint64_t totalSeconds = snap.uptimeMs / 1000;
     const uint64_t h = totalSeconds / 3600;
     const uint64_t m = (totalSeconds % 3600) / 60;
     const uint64_t s = totalSeconds % 60;
 
-    wchar_t status[256]{};
-    swprintf_s(status, L"Status:  %s     Uptime:  %02lluh %02llum %02llus     Port:  %u",
-        stateText,
+    wchar_t status[320]{};
+    swprintf_s(status, L"%s:  %s     %s:  %02lluh %02llum %02llus     %s:  %u",
+        TrW(serverui::l10n::Text::GuiStatus).c_str(),
+        stateText.c_str(),
+        TrW(serverui::l10n::Text::Uptime).c_str(),
         static_cast<unsigned long long>(h),
         static_cast<unsigned long long>(m),
         static_cast<unsigned long long>(s),
+        TrW(serverui::l10n::Text::Port).c_str(),
         static_cast<unsigned>(snap.port));
     SetWindowTextW(g_coreGui->statusLabel, status);
 
     wchar_t players[128]{};
-    swprintf_s(players, L"Players:  %u", snap.playerCount);
+    swprintf_s(players, L"%s:  %u", TrW(serverui::l10n::Text::Players).c_str(), snap.playerCount);
     SetWindowTextW(g_coreGui->playersLabel, players);
 
     // A 0 metric means "not measured" and renders as "-", never as a fake 0.
-    wchar_t metrics[320]{};
+    wchar_t metrics[512]{};
     wchar_t cpu[32]{};
     if (snap.cpuPercent > 0.0)
         swprintf_s(cpu, L"%.1f%%", snap.cpuPercent);
@@ -362,8 +426,16 @@ void CoreUpdateLabels()
     else
         swprintf_s(rss, L"-");
 
-    swprintf_s(metrics, L"TPS:  %.1f     Frame:  %.2f ms     CPU:  %s     RAM:  %s     Net in/out:  %llu / %llu KB/s",
-        snap.tps, snap.frameTimeMs, cpu, rss,
+    swprintf_s(metrics, L"%s:  %.1f     %s:  %.2f ms     %s:  %s     %s:  %s     %s:  %llu / %llu KB/s",
+        TrW(serverui::l10n::Text::Tps).c_str(),
+        snap.tps,
+        TrW(serverui::l10n::Text::FrameTime).c_str(),
+        snap.frameTimeMs,
+        TrW(serverui::l10n::Text::Cpu).c_str(),
+        cpu,
+        TrW(serverui::l10n::Text::RamRss).c_str(),
+        rss,
+        TrW(serverui::l10n::Text::NetInOut).c_str(),
         static_cast<unsigned long long>(snap.netInBytesPerSec / 1024),
         static_cast<unsigned long long>(snap.netOutBytesPerSec / 1024));
     SetWindowTextW(g_coreGui->metricsLabel, metrics);
@@ -376,12 +448,14 @@ void CorePumpLog()
     if (g_coreGui == nullptr || g_coreGui->logView == nullptr)
         return;
 
-    // The panel is a plain EDIT control, so the whole visible text is replaced
-    // each tick. The ring/model keep this bounded; the control only ever holds
-    // the tail that fits.
+    // This panel has no access to the core's log ring - ServerCore does not
+    // expose one, and the ImGui dashboard gets its lines from the host, not from
+    // the core - so the control carries the pointer to the log file instead of a
+    // tail it cannot read. Written once; the text never changes.
     static std::wstring s_last;
+    const std::wstring hint = TrW(serverui::l10n::Text::GuiLogHint);
     wchar_t buffer[4096]{};
-    swprintf_s(buffer, L"Server is running. Console commands and log output are written to logs/STServerOut.log.\r\n");
+    swprintf_s(buffer, L"%s\r\n", hint.c_str());
 
     if (s_last != buffer)
     {
@@ -398,14 +472,14 @@ LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         g_coreGui = static_cast<CoreGuiState*>(cs->lpCreateParams);
 
-        g_coreGui->statusLabel = CreateWindowExW(0, L"STATIC", L"Status:  Stopped",
+        g_coreGui->statusLabel = CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 16, 12, 720, 22, hWnd, nullptr, nullptr, nullptr);
-        g_coreGui->playersLabel = CreateWindowExW(0, L"STATIC", L"Players:  0",
+        g_coreGui->playersLabel = CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 16, 38, 240, 22, hWnd, nullptr, nullptr, nullptr);
         g_coreGui->metricsLabel = CreateWindowExW(0, L"STATIC", L"",
             WS_CHILD | WS_VISIBLE | SS_LEFT, 16, 64, 900, 22, hWnd, nullptr, nullptr, nullptr);
 
-        g_coreGui->stopBtn = CreateWindowExW(0, L"BUTTON", L"Graceful shutdown",
+        g_coreGui->stopBtn = CreateWindowExW(0, L"BUTTON", TrW(serverui::l10n::Text::GracefulShutdown).c_str(),
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 760, 12, 160, 30, hWnd, reinterpret_cast<HMENU>(1), nullptr, nullptr);
 
         g_coreGui->logView = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -414,11 +488,11 @@ LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         g_coreGui->consoleEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 16, 486, 780, 26, hWnd, nullptr, nullptr, nullptr);
 
-        CreateWindowExW(0, L"BUTTON", L"Send",
+        CreateWindowExW(0, L"BUTTON", TrW(serverui::l10n::Text::Send).c_str(),
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 804, 486, 116, 26, hWnd, reinterpret_cast<HMENU>(2), nullptr, nullptr);
 
         HFONT font = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, UiFontFace());
         for (HWND h : {g_coreGui->statusLabel, g_coreGui->playersLabel, g_coreGui->metricsLabel,
                  g_coreGui->logView, g_coreGui->consoleEdit, g_coreGui->stopBtn})
         {
@@ -481,6 +555,10 @@ int RunGuiWithCore(int argc, char** argv, serverui::ServerCore& aCore)
     (void)argc;
     (void)argv;
 
+    // Picks up config/ui-language.txt (or the OS language) before the window
+    // title and every child label are created from the table.
+    serverui::l10n::EnsureInitialized();
+
     CoreGuiState state;
     state.core = &aCore;
 
@@ -494,7 +572,7 @@ int RunGuiWithCore(int argc, char** argv, serverui::ServerCore& aCore)
     wc.lpszClassName = kCoreClassName;
     RegisterClassExW(&wc);
 
-    state.window = CreateWindowExW(0, kCoreClassName, L"Skyrim Together Next - Dedicated Server",
+    state.window = CreateWindowExW(0, kCoreClassName, TrW(serverui::l10n::Text::GuiWindowTitleCore).c_str(),
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 960, 580,
         nullptr, nullptr, wc.hInstance, &state);
     if (state.window == nullptr)
@@ -519,6 +597,10 @@ int RunGuiWithCore(int argc, char** argv, serverui::ServerCore& aCore)
 
 int RunGui(int argc, char** argv)
 {
+    // Before the window is created: CreateWindowExW below copies the title
+    // immediately, and an uninitialized table would leave it empty.
+    serverui::l10n::EnsureInitialized();
+
     GuiState state;
     state.storedArgc = argc;
     state.storedArgv = argv;
@@ -533,8 +615,8 @@ int RunGui(int argc, char** argv)
     wc.lpszClassName = kClassName;
     RegisterClassExW(&wc);
 
-    state.window = CreateWindowExW(0, kClassName, kWindowTitle,
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 760, 500,
+    state.window = CreateWindowExW(0, kClassName, TrW(serverui::l10n::Text::GuiWindowTitle).c_str(),
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 900, 500,
         nullptr, nullptr, wc.hInstance, &state);
     if (!state.window)
         return 1;
@@ -542,6 +624,10 @@ int RunGui(int argc, char** argv)
     ShowWindow(state.window, SW_SHOW);
     UpdateWindow(state.window);
     SetTimer(state.window, kTimerId, kTimerMs, nullptr);
+
+    // Fills the two labels now: WM_CREATE leaves them empty on purpose, and
+    // waiting for the first timer tick would show a blank strip for 500 ms.
+    UpdateLabels();
 
     StartServerThread(argc, argv);
 

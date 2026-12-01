@@ -552,17 +552,27 @@ void ServerCore::CoreThreadMain()
         DrainCommands();
 
         const auto frameStart = std::chrono::steady_clock::now();
+        bool backendAlive = true;
         try
         {
-            m_backend->Update();
+            backendAlive = m_backend->Update();
         }
         catch (...)
         {
             // A backend that throws must not kill the loop; the state stays
             // Running and the failure surfaces through the log ring.
+            backendAlive = true;
         }
         const auto frameEnd = std::chrono::steady_clock::now();
         m_lastFrameTimeMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+
+        // The backend stopped on its own (a "quit" typed into the dashboard
+        // console, a refused mod policy, a closed transport). Without this the
+        // loop would keep ticking a dead server and keep publishing Running with
+        // a normal tick rate, which is exactly what the operator would act on.
+        // Break here; the shutdown tail below publishes Stopped.
+        if (!backendAlive)
+            break;
 
         RecordTickStamp(frameEnd);
         ++m_tickIndex;

@@ -75,7 +75,13 @@ target("SkyrimServerRunner")
         "RunnerLaunch.cpp")
 
     if is_plat("windows") then
-        add_syslinks("psapi", "iphlpapi")
+        -- user32 is not incidental: LaunchMode.cpp probes the window station
+        -- (OpenInputDesktop, GetProcessWindowStation, GetUserObjectInformation)
+        -- to decide whether a GUI is even possible, and those are User32 entry
+        -- points. The GUI backends below pull user32 in as a side effect, but
+        -- the console-only build does not compile them, so the dependency is
+        -- named here rather than left to depend on which dashboard is enabled.
+        add_syslinks("psapi", "iphlpapi", "user32")
 
         -- The ImGui dashboard. ImGuiImpl already compiles the vendored Win32 and
         -- DX11 backends (Code/components/imgui), so they are a dependency here,
@@ -122,3 +128,11 @@ target("RunnerLaunchTest")
         "tests/runner_launch_test.cpp",
         "RunnerLaunch.cpp",
         "../server_ui/src/launch/LaunchMode.cpp")
+
+    -- LaunchMode.cpp is not std-only on Windows: it asks User32 whether the
+    -- process owns an interactive window station. Nothing else in this test
+    -- pulls User32 in, so the link stopped on LNK2019 for OpenInputDesktop and
+    -- the three calls around it.
+    if is_plat("windows") then
+        add_syslinks("user32")
+    end

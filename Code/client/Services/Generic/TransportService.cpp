@@ -8,6 +8,7 @@
 
 #include <Games/References.h>
 #include <Games/TES.h>
+#include <Games/Layout.h>
 #include <Forms/TESWorldSpace.h>
 #include <Forms/TESObjectCELL.h>
 
@@ -545,9 +546,31 @@ void TransportService::OnConnected()
     uint32_t firstImplausibleIndex = 0;
     std::string firstImplausibleBytes;
 
+    // The containers the walk below depends on are checked before the walk itself:
+    // if the layout is not the one this build was compiled for, the mod list is a
+    // chain of arbitrary integers, and following it is the crash rather than the
+    // symptom. Checked once per process as well, because "the checks held on this
+    // game build" is the answer a 1.7.x report needs, and a log that only speaks
+    // when something is wrong cannot give it.
+    static bool s_layoutReported = false;
+
+    const auto layout = GameLayout::Audit();
+    if (!layout.Held())
+    {
+        spdlog::warn("layout: {} of {} runtime checks failed (first: {}) - the struct offsets in "
+                     "Code/client/Games/TES.h are compiled for one game build, so on this one the mod list is "
+                     "neither read nor sent",
+                     layout.failed, layout.checks, layout.firstFailure);
+    }
+    else if (!s_layoutReported && layout.checks > 0)
+    {
+        s_layoutReported = true;
+        spdlog::info("layout: {} runtime checks held", layout.checks);
+    }
+
     // The manager is null before the engine builds it, and there is no list to walk
     // then; the summary below still runs, so the log keeps its shape either way.
-    if (cpModManager != nullptr)
+    if (cpModManager != nullptr && layout.Held())
     {
         for (auto* pMod : cpModManager->mods)
         {

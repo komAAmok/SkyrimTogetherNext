@@ -28,6 +28,7 @@ struct GridCellArray
     TESObjectCELL** arr;
 };
 
+static_assert(offsetof(GridCellArray, dimension) == 0x10);
 static_assert(offsetof(GridCellArray, arr) == 0x18);
 
 struct TES
@@ -50,7 +51,12 @@ struct TES
 };
 
 static_assert(offsetof(TES, cells) == 0x78);
+static_assert(offsetof(TES, centerGridX) == 0xB0);
+static_assert(offsetof(TES, centerGridY) == 0xB4);
+static_assert(offsetof(TES, currentGridX) == 0xB8);
+static_assert(offsetof(TES, currentGridY) == 0xBC);
 static_assert(offsetof(TES, interiorCell) == 0xC0);
+static_assert(offsetof(TES, interiorBuffer) == 0xC8);
 static_assert(offsetof(TES, exteriorBuffer) == 0xD0);
 static_assert(offsetof(TES, activeImageSpaceModifiers) == 0x108);
 
@@ -75,6 +81,7 @@ struct ProcessLists
     GameArray<uint32_t>* actorBuckets[4];
 };
 
+static_assert(offsetof(ProcessLists, numberHighActors) == 0x10);
 static_assert(offsetof(ProcessLists, highActorHandleArray) == 0x30);
 static_assert(offsetof(ProcessLists, actorBuckets) == 0x90);
 
@@ -172,7 +179,8 @@ struct INISettingCollection
 // the walk ends on nothing or on some other setting, the flag is never cleared, and the
 // invisible head this fix exists for comes back. The asserts below only pin this
 // repository's own layout; they cannot ask the engine, and the info line in
-// CharacterService::SetRemoteFaceGenForce is what answers it from a user log.
+// CharacterService::SetRemoteFaceGenForce is what answers it from a user log. The
+// checks that do ask the engine at run time live in Games/Layout.h.
 static_assert(offsetof(Setting, data) == 0x8);
 static_assert(offsetof(Setting, name) == 0x10);
 static_assert(offsetof(INISettingCollection, head) == 0x118);

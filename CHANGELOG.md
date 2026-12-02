@@ -143,6 +143,28 @@ legacy 侧有 `IsMeasuredFor("1.5.97")` 拒绝在没量过的 1.5.x 上落补丁
 被完整遍历的结构。`TES`/`ProcessLists`/`INISettingCollection` 的偏移没有同等强度的引擎不变量可判,
 不加只会制造误报。
 
+### 运行时布局断言补齐:新增 `Games/Layout.h`,容器在遍历之前先自检
+
+**缺口**:`Code/client/Games/` 下的 `static_assert` 密度不低(`Actor.h` 29 条、`TESObjectCELL.h` 16 条),
+但它们只证明「本仓库的 struct 与旁边的常量一致」,引擎里字段挪没挪看不见。上一条补的是 mod 数组的
+**内容**判据;剩下的缺口在**容器与指针** —— 整体移位时,遍历代码会先把一个整数当指针解引用,崩溃发生
+在报告之前。
+
+**改动**:
+
+- 新增 `Code/client/Games/Layout.h`:`GameLayout::Audit()` 做十一项检查,全部不跟随未经校验的指针 ——
+  `ModManager::mods` 头节点的 `data`/`next` 为 null 或 8 字节对齐;`ProcessLists` 四个 `GameArray` 的
+  `length <= capacity` 且 `capacity <= 0x100000`;`TES::cells` 为 null 或对齐。
+- `TransportService::OnConnected` 在遍历 mod 表之前跑这套检查:不通过就不读、不上线路并 `warn` 出第一项
+  失败的名字;通过时**每个进程打一行** `layout: N runtime checks held` —— 1.7.x 的报告需要的就是这句
+  正向记录,只报错的日志给不出。
+- `TES.h` 补齐原先缺的静态断言(`GridCellArray::dimension`、`TES` 的四个网格坐标与 `interiorBuffer`、
+  `ProcessLists::numberHighActors`),并把「运行时那一半」指向 `Games/Layout.h`。
+
+**边界(不夸大)**:这十一项证明不了偏移恰好正确,只能证明读出来的东西不荒唐。要证明 1.6.640 / 1.7.x
+的偏移,仍然需要在那个版本上读一次内存;本机没有那些二进制,这一点没有变。没有用 SEH(`__try`)兜越界读:
+xmake 工具链对 SEH 与 `/EH` 的组合本机无法确认,为诊断引入编译期不确定不划算。
+
 ### mod 安装向导:启动校验脚本从「仅 1.6.x」改为「1.6.x 及以上」
 
 **背景**:这个可选组件在 FOMOD 里一直标着「启动校验脚本(仅 1.6.x)」/「Launch check script (1.6.x

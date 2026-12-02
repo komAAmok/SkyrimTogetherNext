@@ -714,12 +714,21 @@ jobs:
           # mistaken for the result of this one. pwsh does not fail a step on a
           # native command's exit code, so a killed install would otherwise
           # reach the compiler and be reported as ten missing @angular modules.
+          $script:attempt = 0
+          $script:lastCode = -1
+
           function Install-UI {
+            $script:attempt++
             if (Test-Path "$ui/node_modules") {
               Remove-Item -Recurse -Force "$ui/node_modules"
             }
             for ($attempt = 1; $attempt -le 2; $attempt++) {
-              pnpm --prefix $ui/ install --config.node-linker=hoisted | Out-Host
+              # package-import-method=copy: with hardlinks the tree shares its very
+              # bytes with the store, so a store entry that cannot be read through
+              # reads as a package whose files never arrived - and the compiler
+              # reports that as "Cannot find module '@angular/core'". Copying costs
+              # seconds and hands the build a tree nothing else can pull files out of.
+              pnpm --prefix $ui/ install --config.node-linker=hoisted --config.package-import-method=copy | Out-Host
               if ($LASTEXITCODE -eq 0) { return }
               Write-Host "::warning::pnpm install exited $LASTEXITCODE (attempt $attempt of 2)"
             }
@@ -742,9 +751,12 @@ jobs:
 
           function Build-UI {
             # Out-Host keeps pnpm's output out of the function's return value,
-            # which has to be the verdict alone.
-            pnpm --prefix $ui/ deploy:production | Out-Host
+            # which has to be the verdict alone; the tee'd file keeps the same
+            # text for the report the next function writes.
+            $log = Join-Path $ui ".build-attempt$script:attempt.log"
+            pnpm --prefix $ui/ deploy:production 2>&1 | Tee-Object -FilePath $log | Out-Host
             $code = $LASTEXITCODE
+            $script:lastCode = $code
             return ($code -eq 0) -and (Test-Path "$ui/dist/UI")
           }
 
@@ -765,6 +777,33 @@ jobs:
             return ($parts -join '; ')
           }
 
+          # The step log needs a signed-in account; the run summary does not. Put
+          # everything a diagnosis needs there, both attempts, before failing.
+          function Write-Dossier {
+            param([string]$Verdict)
+            $parts = @()
+            $parts += "## UI build: $Verdict"
+            $parts += ''
+            $parts += "- attempt $($script:attempt); last exit code $($script:lastCode); dist/UI present: $(Test-Path "$ui/dist/UI")"
+            $parts += "- probe: $(Probe-Angular)"
+            $parts += "- node_modules entries: $(@(Get-ChildItem "$ui/node_modules" -Force -ErrorAction SilentlyContinue).Count)"
+            $p = "$ui/node_modules/@angular/core"
+            if (Test-Path $p) {
+              $entries = @(Get-ChildItem $p -Force | Select-Object -First 15 | ForEach-Object { "$($_.Name) $($_.Length)" })
+              $parts += "- @angular/core: $($entries -join ', ')"
+            }
+            $log = Join-Path $ui ".build-attempt$script:attempt.log"
+            if (Test-Path $log) {
+              $lines = @(Select-String -Path $log -Pattern 'error TS|Cannot find|ERROR|Error:' |
+                ForEach-Object { $_.Line.Trim() } | Select-Object -First 25)
+              $parts += ''
+              $parts += '```'
+              $parts += ($lines -join "`n")
+              $parts += '```'
+            }
+            ($parts -join "`n") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
           Install-UI
           Assert-DepsLinked
           if (-not (Build-UI)) {
@@ -772,6 +811,7 @@ jobs:
             # itself, store included, and let the second compiler run be the
             # one that reports. An intact tree builds the same way twice.
             Write-Host "::warning::the Angular build rejected the first dependency tree; rebuilding it from scratch"
+            Write-Dossier -Verdict 'first attempt failed'
             $store = @(pnpm store path | Where-Object { $_ }) | Select-Object -Last 1
             $store = "$store".Trim()
             Write-Host "pnpm store: $store"
@@ -785,6 +825,7 @@ jobs:
             Install-UI
             Assert-DepsLinked
             if (-not (Build-UI)) {
+              Write-Dossier -Verdict 'second attempt failed'
               throw "the Angular build failed twice. $(Probe-Angular)"
             }
           }

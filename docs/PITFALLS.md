@@ -22170,4 +22170,41 @@ v1.2.2 的 Release 只有 `SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip` 与
    文件名就是唯一的说明。
 3. **判据要能自证**。查这件事不需要日志权限:artifact 名、workflow 文本、`latest` 腿的 DLL 断言,
    三样都在仓库与 run 页面上。
+### 171.7 第三次证伪:换成 hoisted 之后,#97 的 latest 腿用同样的十条错误失败
 
+`a58f3046` 让 `#96` 两条腿同时转绿,当时把结论写成「node-linker=hoisted 就是根因」。
+这个结论在 `#97`(commit `8f3cbf1d`,UI 源码与 `#96` 完全相同)**被证伪**:
+`build-windows (latest)` 再次在 `Build the UI` 失败,十条错误一字不差,连
+「the Angular build rejected the first dependency tree; rebuilding it from scratch」也照旧出现,
+而同一 run 的 `1.6.1170` 腿通过。
+
+所以到目前为止被证据推翻的解释有四个:
+
+1. pnpm store 缓存(`#197`/`#198` 去掉缓存转绿,`#199` 用全新 store 仍红);
+2. 半装完的依赖树(`#201` 显示两次 `pnpm install` 都退出 0,逐个 manifest 包齐全);
+3. 安装器的版本漂移(`Setup pnpm` 已钉 9.15.9,`#96`/`#97` 两条腿的 notice 都是
+   `pnpm 9.15.9, node v20.20.2`);
+4. 依赖树的链接布局(hoisted 之后 `#96` 绿、`#97` 红)。
+
+仍然成立的只有一句描述,没有任何解释:**同一份 UI 源码,在同一条 runner 镜像上,
+装出来的树有时能编译,有时不能,而且失败的那棵树在 `package.json` 层面是完整的。**
+
+### 171.8 现在的做法:先让失败自己说话,再谈修
+
+`Build the UI` 里有三道关(装、查、编),但**判据只有注解**,而注解每条步最多十条,
+十条 TS 错误正好把它挤满 —— 真正的现场(probe 行、第二次尝试的退出码、`index.d.ts` 在不在)
+一条也没露出来。这就是为什么四轮都在同一个地方打转:不是没有假设,是没有反馈。
+
+改动:
+
+- 每一步的 `ng build` 输出 tee 到 `Code/skyrim_ui/.build-attempt<N>.log`,
+  不再只有 `Out-Host` 的一次性输出;
+- 新增 `Write-Dossier`,把「第几次尝试、退出码、`dist/UI` 在不在、probe 行、
+  `@angular/core` 目录前 15 项的**文件名与字节数**、编译器的前 25 行错误」写进
+  `$GITHUB_STEP_SUMMARY` —— **run 的 Summary 页匿名可读**,不需要登录看日志;
+- 安装改成 `--config.package-import-method=copy`。硬链接让树与 store 共用同一份字节,
+  store 里某个条目读不通时,表现就是「包在、文件没到」,而编译器只会说
+  「Cannot find module '@angular/core'」。复制多花几秒,换来一棵没有别人能抽走文件的树。
+
+第 3 条是**尚未证实的缓解**,不是结论;第 1、2 条是为了让下一次失败自带判据。
+如果 `#98` 仍然红,Summary 里会有足以定位的那几行,而不是又一轮猜测。

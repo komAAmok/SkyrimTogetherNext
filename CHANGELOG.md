@@ -637,6 +637,32 @@ TypeScript 在 Windows runner 上把链接解析到真实路径;npm(本机与任
 事;而发布包里的版本由 `Tools/Packaging/New-STNModPackage.ps1` 按 tag 盖章,玩家在 MO2 里看到的仍是
 1.2.2,所以这条留作**已知缺口**,不在这一提交里顺手改坏。
 
+### 再修正:hoisted 不是根因(#97 用同样的十条错误失败),改为「复制式安装 + 让失败自述」
+
+**上一版结论被证伪**:`a58f3046` 让 `#96` 两条腿转绿,当时记为「node-linker=hoisted 就是根因」。
+`#97`(commit `8f3cbf1d`,UI 源码与 `#96` 逐字节相同)的 `build-windows (latest)` 再次在
+`Build the UI` 失败,十条 `Cannot find module '@angular/*'` 一字不差,重试提示也照旧,
+而同 run 的 `1.6.1170` 腿通过。至此被证据推翻的解释有四个:store 缓存、半装完的树、
+安装器版本漂移、依赖树链接布局。
+
+**诊断为什么四轮都停在原处**:`Build the UI` 的判据只有注解,而注解每步最多十条,
+十条 TS 错误正好把它挤满,真正的现场(probe 行、第二次尝试的退出码、`index.d.ts` 在不在)
+一条都没露出来。
+
+**这一版做三件事**:
+
+- 每次 `ng build` 的输出 tee 到 `Code/skyrim_ui/.build-attempt<N>.log`,不再是一次性输出;
+- 新增 `Write-Dossier`,把「第几次尝试 / 退出码 / `dist/UI` 在不在 / probe 行 /
+  `@angular/core` 目录前 15 项的文件名与字节数 / 编译器前 25 行错误」写进
+  `$GITHUB_STEP_SUMMARY` —— run 的 Summary 页匿名可读,不需要登录;
+- 安装加 `--config.package-import-method=copy`:硬链接让树与 store 共用同一份字节,
+  store 里某个条目读不通时,表现就是「包在、文件没到」,编译器只会说找不到模块。
+
+第三条是**尚未证实的缓解**,不是结论;前两条是为了让下一次失败自带判据。
+如果 #98 仍然红,Summary 里会有能定位的那几行。
+
+## v1.2.1(2026-11-26)
+
 ## v1.2.1(2026-11-26)
 
 ## v1.2.1(2026-11-26)

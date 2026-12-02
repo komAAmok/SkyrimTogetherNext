@@ -437,6 +437,31 @@ TypeScript 找不到的是包本身,不是模板里的某个成员。
 **未做**:没有把 `pnpm-lock.yaml` 升级到 v9 格式(本机 pnpm 9 会顺手改写它,九千行)。`v1.2.1` 用同一份
 v6 锁文件是装得上的,把锁文件升级和这次修复混在一个提交里,会让下一次故障更难归因。
 
+### 后续:上面那条修法没有生效 —— 依赖树校验通过、构建仍报同样的十条错,改为不再使用缓存
+
+**证据**:包含上述修法的提交(分支 `main`,`Build windows #192`)在同一处再次失败,仍是
+`Build the UI`,仍是十条 `Cannot find module '@angular/core' / '@angular/animations' /
+'@angular/platform-browser'`,前 29 步全过;而它前一个提交(`#191`)走同一套源码 + 同一份锁文件
+是通过的。
+
+**这说明**:逐包 `Test-Path node_modules/<name>/package.json` 这个判据太弱。半恢复的 store 能让
+目录和 `package.json` 都在位,而 `package.json` 里 `types`/`main` 指向的文件不在 —— 校验通过,
+所以 `--force` 一次也没触发,编译器随后才报错。判据本身修不好:`package.json` 存在不等于包可用,
+要真正判定就得逐包解析入口文件,那已经等于跑一遍编译器。
+
+**这一次的改法**:不去猜更强的判据,把故障类整个移除。
+
+- `Setup Node` 去掉 `cache: 'pnpm'` 与 `cache-dependency-path` —— 不再恢复 pnpm store,每次
+  job 用一块新的 store 现场下载。
+- `Build the UI` 先 `Remove-Item -Recurse -Force node_modules` 再 `pnpm install`,让这一次的
+  依赖树只能是这一次装出来的。
+- 逐包存在性检查保留,但失败从 `::warning` + `--force` 改成直接 `throw` 出包名:安装器留下空树时
+  应当在这里就红,而不是留给编译器报一百条同因的错。
+
+**代价**:每次 Windows 构建多一次约一两分钟的依赖下载(相对 27–34 分钟的整条 job 约 5%)。
+换来的是「UI 依赖」不再依赖跨 run 的缓存状态 —— 这正是 `#185`–`#188` 连红、`#190`/`#191` 又
+转绿这种随机归因的根源。
+
 ## v1.2.1(2026-11-26)
 
 ### 修复:构建链路上三处补丁括号写错、一处字符串类型不匹配 —— `v1.1.9` 与 `main` 的 Windows 构建重新编得过

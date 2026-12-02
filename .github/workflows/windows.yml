@@ -670,28 +670,39 @@ jobs:
         with:
           version: 9
 
+      # The pnpm store used to be cached here. A store restored from that cache
+      # can come back incomplete while still satisfying pnpm's own index: the
+      # install reports success in seconds, links packages whose files are not
+      # on disk, and the Angular compiler then fails on "Cannot find module
+      # '@angular/core'" for every framework import. That reads like a source
+      # defect and is not one - the same tree builds clean locally.
+      #
+      # v1.2.2 failed this way twice. The first attempt at a fix verified each
+      # manifest dependency had a package.json and forced a reinstall when one
+      # was absent; the retry of the same commit failed with the identical ten
+      # errors, so that check was too weak (a package directory can survive the
+      # restore hollow, package.json present and the files it points at gone).
+      # Rather than guess at a stronger check, the cache is removed: a fresh
+      # store costs a download and takes the whole failure class out.
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: lts/iron
-          cache-dependency-path: Code/skyrim_ui/pnpm-lock.yaml
-          cache: 'pnpm'
 
-      # setup-node restores pnpm's content-addressed store from the cache, and a
-      # store that comes back incomplete still satisfies pnpm's own index: the
-      # install then reports success in seconds and links packages whose files
-      # are not on disk. What the runner sees is the Angular compiler failing on
-      # "Cannot find module '@angular/core'" (and the rest of the framework) for
-      # every import, which reads like a source defect and is not one - the same
-      # tree builds clean locally. Measured on v1.2.2's release build, on one
-      # matrix leg only, while the other leg of the same commit was still
-      # compiling. Rebuilding the tree is cheap next to a lost half-hour build,
-      # so the install is verified against the manifest and forced once.
       - name: Build the UI
         shell: pwsh
         run: |
+          # node_modules is not cached either, but wiping it makes the install
+          # unconditional: nothing from an earlier step can be mistaken for the
+          # result of this one.
+          if (Test-Path Code/skyrim_ui/node_modules) {
+            Remove-Item -Recurse -Force Code/skyrim_ui/node_modules
+          }
           pnpm --prefix Code/skyrim_ui/ install
 
+          # An install that links nothing still exits 0. Fail here, with the
+          # package names in the annotation, instead of letting the compiler
+          # report a hundred type errors that all name the same cause.
           $manifest = Get-Content Code/skyrim_ui/package.json -Raw | ConvertFrom-Json
           $required = @()
           foreach ($section in @($manifest.dependencies, $manifest.devDependencies)) {
@@ -699,14 +710,7 @@ jobs:
           }
           $missing = @($required | Where-Object { -not (Test-Path "Code/skyrim_ui/node_modules/$_/package.json") })
           if ($missing.Count -gt 0) {
-            Write-Host "::warning title=Incomplete node_modules::pnpm linked $($missing.Count) package(s) that are not on disk: $($missing -join ', ')"
-            # --force makes pnpm rebuild the tree from the store instead of
-            # trusting the modules manifest that said it was already current.
-            pnpm --prefix Code/skyrim_ui/ install --force
-            $still = @($required | Where-Object { -not (Test-Path "Code/skyrim_ui/node_modules/$_/package.json") })
-            if ($still.Count -gt 0) {
-              throw "node_modules is still missing $($still.Count) package(s) after a forced reinstall: $($still -join ', ')"
-            }
+            throw "pnpm install left $($missing.Count) manifest package(s) unlinked: $($missing -join ', ')"
           }
 
           pnpm --prefix Code/skyrim_ui/ deploy:production

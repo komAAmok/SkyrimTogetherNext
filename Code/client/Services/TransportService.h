@@ -127,6 +127,14 @@ protected:
     // Returns true while the attempt it belongs to is still in flight.
     bool PumpConnectionLocked() noexcept;
 
+    // Hands off whatever the frame loop could not, because it lost the race for
+    // m_clientMutex. Called with that mutex held.
+    void FlushPendingSendsLocked() noexcept;
+
+    // Keeps a reliable packet for the next pump instead of dropping it. The bytes
+    // are already serialised, so nothing has to be cloned to hold on to them.
+    void QueuePendingSend(const char* acpData, uint32_t aSize, TiltedPhoques::EPacketFlags aFlags) const noexcept;
+
     // Parsing and dispatching are deliberately split. Parsing a packet is pure
     // memory work and may happen on any thread; dispatching it runs every
     // service subscribed to that message, and those reach into the world. So a
@@ -238,6 +246,27 @@ private:
     // drained them in time. Non-zero means the frame loop stalled long enough to fall
     // behind the server, which is worth seeing in a log rather than guessing at.
     std::atomic<uint64_t> m_droppedPendingMessages{0};
+
+    // Reliable packets whose hand-off lost the race for m_clientMutex.
+    //
+    // Dropping them was the old answer, and it is only right for state that a later
+    // snapshot repeats. A chat line, an inventory request or a stage update is the only
+    // copy there will ever be: dropping one of those diverges the two sides for the rest
+    // of the session, silently. Serialisation happens before the lock, so the finished
+    // bytes are kept here and handed off by the next holder - no message has to be
+    // cloned, and the frame loop still never waits for the network thread.
+    struct PendingSend
+    {
+        std::vector<char> Data;
+        TiltedPhoques::EPacketFlags Flags;
+    };
+    mutable std::mutex m_pendingSendMutex;
+    mutable std::vector<PendingSend> m_pendingSends;
+
+    // The queue above overflowing, or a queued packet finding the transport closed.
+    // Separate from m_droppedPackets because that counter also counts unreliable
+    // movement, which is dropped on purpose and never matters.
+    mutable std::atomic<uint64_t> m_droppedReliablePackets{0};
 
     // When HandleUpdate last ran, in milliseconds on the steady clock. The
     // handshake pump reads it to know whether the frame loop is doing its job,

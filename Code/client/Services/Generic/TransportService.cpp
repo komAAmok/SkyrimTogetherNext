@@ -49,6 +49,12 @@ static constexpr auto kPumpHeartbeat = std::chrono::seconds(5);
 // fills while that loop is not running, and then the state it carries is already stale.
 static constexpr size_t kMaxPendingMessages = 4096;
 
+// How many serialised reliable packets may wait for the transport lock. Only a
+// hand-off that lost the race lands here, and the next pump drains it, so the
+// queue is a few entries deep at most; the bound exists so a transport that
+// never comes back cannot turn the wait into unbounded memory.
+static constexpr size_t kMaxPendingSends = 64;
+
 // How long the frame loop may go silent before its tick counts as missing. Well
 // past any frame even on a struggling machine, far short of anything a player
 // would notice.
@@ -170,6 +176,14 @@ void TransportService::Close() noexcept
     std::lock_guard<std::recursive_mutex> lock(m_clientMutex);
 
     Client::Close();
+
+    // A packet queued for the attempt that just ended must not surface in the next
+    // one: it belongs to a session the receiver no longer has. Taken after the
+    // transport lock, which is the order the pump uses too.
+    {
+        std::lock_guard<std::mutex> pendingLock(m_pendingSendMutex);
+        m_pendingSends.clear();
+    }
 }
 
 bool TransportService::Send(const ClientMessage& acMessage, const TiltedPhoques::EPacketFlags aPacketFlags) const noexcept
@@ -200,25 +214,97 @@ bool TransportService::Send(const ClientMessage& acMessage, const TiltedPhoques:
     TiltedPhoques::PacketView packet(reinterpret_cast<char*>(buffer.GetWriteData()), writer.Size());
 
     // Only the hand-off is serialised, and a caller that cannot have the transport
-    // this instant drops the packet rather than stalling the frame for it. Every
-    // caller already tolerates a lost packet: the next snapshot carries the state.
+    // this instant does not wait for it: the frame loop keeps running.
     std::unique_lock<std::recursive_mutex> lock(m_clientMutex, std::try_to_lock);
     if (!lock.owns_lock())
     {
-        // Dropping is the intended answer, not a failure to report to the caller: the
-        // next snapshot carries the state and no caller can do anything useful with a
-        // false here. What was missing is that nobody could tell it was happening, so a
-        // session that dropped every packet during a long handshake looked identical in
-        // the log to one that sent them all. Counted rather than logged per packet - the
-        // drop happens on the frame loop, and this path is hit dozens of times per frame
-        // during a cell change.
-        ++m_droppedPackets;
-        return false;
+        // Movement is a snapshot the next frame repeats, so losing it costs nothing
+        // and blocking the frame for it would.
+        if (aPacketFlags == TiltedPhoques::kUnreliable)
+        {
+            // Counted rather than logged per packet - the drop happens on the frame
+            // loop, and this path is hit dozens of times per frame during a cell change.
+            ++m_droppedPackets;
+            return false;
+        }
+
+        // A reliable packet may be the only copy of an event that ever exists: a chat
+        // line the server relays once, a request whose answer nobody repeats. Queued
+        // as finished bytes and handed off by the next holder of the transport.
+        QueuePendingSend(reinterpret_cast<const char*>(buffer.GetWriteData()),
+                         static_cast<uint32_t>(writer.Size()), aPacketFlags);
+        return true;
     }
 
     Client::Send(&packet, aPacketFlags);
 
     return true;
+}
+
+void TransportService::QueuePendingSend(const char* acpData, const uint32_t aSize,
+                                        const TiltedPhoques::EPacketFlags aFlags) const noexcept
+{
+    // The transport: the handshake pump, the receive queue and the watchdog. Two of
+    // these run on a thread the game does not own, and none of them has a caller that
+    // could catch a throw.
+    try
+    {
+        std::lock_guard<std::mutex> lock(m_pendingSendMutex);
+
+        if (m_pendingSends.size() >= kMaxPendingSends)
+        {
+            // The oldest goes. A queue this deep means the transport has been
+            // unavailable long enough for its head to be stale anyway, and the
+            // counter is what makes the overflow visible instead of silent.
+            m_pendingSends.erase(m_pendingSends.begin());
+            ++m_droppedReliablePackets;
+        }
+
+        auto& entry = m_pendingSends.emplace_back();
+        entry.Data.assign(acpData, acpData + aSize);
+        entry.Flags = aFlags;
+    }
+    catch (...)
+    {
+        Diagnostics::ReportFailure(__FUNCTION__, "ran out of memory while queueing a reliable packet");
+    }
+}
+
+void TransportService::FlushPendingSendsLocked() noexcept
+{
+    // The transport: the handshake pump, the receive queue and the watchdog. Two of
+    // these run on a thread the game does not own, and none of them has a caller that
+    // could catch a throw.
+    try
+    {
+        std::vector<PendingSend> batch;
+
+        {
+            std::lock_guard<std::mutex> lock(m_pendingSendMutex);
+            if (m_pendingSends.empty())
+                return;
+
+            batch.swap(m_pendingSends);
+        }
+
+        for (auto& entry : batch)
+        {
+            // The attempt can have ended between the queue and this hand-off, and a
+            // packet for a session that is gone has nowhere to go.
+            if (!IsConnected())
+            {
+                ++m_droppedReliablePackets;
+                continue;
+            }
+
+            TiltedPhoques::PacketView packet(entry.Data.data(), static_cast<uint32_t>(entry.Data.size()));
+            Client::Send(&packet, entry.Flags);
+        }
+    }
+    catch (...)
+    {
+        Diagnostics::ReportFailure(__FUNCTION__, "ran out of memory while flushing queued reliable packets");
+    }
 }
 
 void TransportService::OnConsume(const void* apData, uint32_t aSize)
@@ -579,9 +665,9 @@ void TransportService::PumpHeartbeat() noexcept
         m_lastPumpHeartbeat = cNow;
 
         spdlog::info("transport pump heartbeat: update events {}, handshake pending {}, connected {}, owned by handshake "
-                     "pump {}, packets dropped {}, queued messages dropped {}",
+                     "pump {}, packets dropped {}, queued messages dropped {}, queued reliable packets dropped {}",
                      m_pumpTicks.load(), m_handshakePending.load(), m_connected.load(), m_handshakeThreadActive.load(),
-                     m_droppedPackets.load(), m_droppedPendingMessages.load());
+                     m_droppedPackets.load(), m_droppedPendingMessages.load(), m_droppedReliablePackets.load());
     }
     catch (...)
     {
@@ -625,6 +711,10 @@ bool TransportService::PumpConnectionLocked() noexcept
         // networking library's clock rather than ours so a long frame of ours does not
         // look like network jitter.
         m_lastPollTime = GetMessageReceiveTime();
+
+        // Before Update(): anything the frame loop had to leave behind last time is
+        // handed off here, by whichever thread is holding the transport now.
+        FlushPendingSendsLocked();
 
         Update();
 

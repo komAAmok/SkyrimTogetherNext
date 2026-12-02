@@ -22071,3 +22071,44 @@ mod 列表那条链更隐蔽:偏移一旦移位,`Mod::filename` 读到的就不�
 2. **沉默通过不是证据**。只在失败时说话,等于永远无法回答「1.7.x 上到底成立吗」;一次 `held` 的正向
    记录才是可引用的答案。
 3. **静态断言与运行时断言是两件事**。前者防自己改错,后者才回答引擎;文件名里都叫 assert,职责不同。
+## 171. CI 的 `pwsh` 步骤不看退出码:一次被打断的 `pnpm install` 会伪装成十条源码错误
+
+### 171.1 症状
+
+`Build the UI` 在 `windows-2022` 上偶发失败,注解固定是十条 `Cannot find module "@angular/core" /
+"@angular/animations" / "@angular/platform-browser" or its corresponding type declarations`,而同一棵
+树在本机 `pnpm install` + `pnpm deploy:production` 零错误。换 commit、去缓存、重建 `node_modules`
+都不改变这十条;同一份 workflow 上相邻的 run 又能通过。
+
+### 171.2 机理
+
+1. GitHub Actions 的 `shell: pwsh` 只在**最后一条**命令决定步骤成败 —— 中间任何原生命令非零退出都
+   不会中止,也不会被看见。
+2. `pnpm install` 是一边下载一边建目录:包目录与 `package.json` 先落地,`types`/`main` 指向的文件后
+   落地。中途死掉(一次失败的下载、写满的磁盘)留下的正是「目录在、文件不在」的树。
+3. 后面接的「逐包 `Test-Path node_modules/<name>/package.json`」检查因此通过 —— 它检查的那件事恰好
+   成立,不是判据松。
+4. 编译器接过这棵树,逐条报 `Cannot find module`,十条一起出现,看起来像源码缺陷。
+
+### 171.3 判据
+
+- 出现「注解固定不变、跨 run 时红时绿、同树本机构建通过」这个组合时,先怀疑**构建环境**而不是源码。
+- 步骤里每一条原生命令后面都要有 `if ($LASTEXITCODE -ne 0)`。PowerShell 里 `$?` 与
+  `$ErrorActionPreference` 都管不到原生程序。
+- 想在函数里返回判定值,必须把被调命令的输出 `| Out-Host` 掉。否则函数返回值是「输出行 + 判定值」
+  的数组,数组非空即真,判定永远成立 —— 这一点在本机实测过(不加管道时返回 2 项)。
+
+### 171.4 修法与取舍
+
+`Install-UI` 检查退出码并重试一次;`pnpm deploy:production` 失败就删 store、清 `node_modules`、
+重装重编一次,第二轮才 `throw`,注解留第二轮编译输出。代价是依赖树真坏时多花一次约四分钟的安装,
+收益是不必知道树是怎么坏的也能自愈;判据仍是编译器,不是我们猜的某个文件在不在。
+
+### 171.5 教训
+
+1. **CI 里的「通过」可能是没执行**。原生命令的退出码不被检查时,步骤的成功只说明最后一条命令成功。
+2. **不要在坏掉的树上加校验,要在入口堵住**。`package.json` 存在性检查修不好半装的树;先让 install
+   的失败可见,再让编译器当判据。
+3. **归因要跟着证据走**。第一次归因于 pnpm 缓存,删缓存后两次绿、第三次又红 —— 结论必须改,不能因为
+   上一次解释「说得通」就留着。
+

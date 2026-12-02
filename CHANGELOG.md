@@ -529,6 +529,40 @@ v6 锁文件是装得上的,把锁文件升级和这次修复混在一个提交�
 换来的是「UI 依赖」不再依赖跨 run 的缓存状态 —— 这正是 `#185`–`#188` 连红、`#190`/`#191` 又
 转绿这种随机归因的根源。
 
+### 再修正:缓存不是根因 —— `pnpm install` 的退出码从来没被检查过
+
+**证据**:去掉 pnpm store 缓存之后,`#197`、`#198` 转绿;紧接着 `#199`(`09c3ad2e`,相对
+`5b3eb711` 只多了 FOMOD 文案与 `Code/client/Games/Layout.h`)在同一处 `Build the UI` 再次失败,
+注解仍是同样十条 `Cannot find module '@angular/core' / '@angular/animations' /
+'@angular/platform-browser'`。整条 job 28m7s,比两次绿的 33m49s / 33m9s 少约五分钟。零缓存的
+store 是每个 job 现下的,所以缓存至少不是唯一根因,原先「缓存即根因」的结论被这次失败推翻。
+
+**真正的漏洞在步骤自己身上**:`shell: pwsh` 不会因为原生命令的非零退出码而中止步骤 ——
+`pnpm install` 中途死掉(一次失败的下载、写满的磁盘)之后,逐包检查与编译器照样执行。而 pnpm 是
+一边下载一边建目录的:被打断的 install 会留下 `node_modules` 里 `package.json` 都在、它们指向的
+文件不在的状态,编译器于是报同样十条。这也解释了「逐包 `package.json` 存在」那个判据为什么一次
+都没触发 —— 不是判据太松,是它检查的那件事恰好成立。少掉的那五分钟,正是没装完的那部分下载。
+
+**这一次的改法**(`.github/workflows/windows.yml` 的 `Build the UI`,不再依赖对根因的猜测):
+
+- `Install-UI`:`Remove-Item node_modules` → `pnpm install`,**检查 `$LASTEXITCODE`**;非零重试
+  一次(单次下载失败是最常见的原因),两次都非零才 `throw`。
+- `Assert-DepsLinked` 保留逐包 `package.json` 检查,失败直接 `throw` 出包名。
+- 真正的判据交给编译器:第一次 `pnpm deploy:production` 失败(或没产出 `dist/UI`),就删掉
+  pnpm store、清空 `node_modules`、重装、重编一次;第二轮仍失败才 `throw`,注解里留下的是第二轮
+  编译的输出。依赖树健全时这条重试路径一次都不会走。
+- 构建前打印剩余磁盘:若故障是写满磁盘,日志里能直接看到,不用再推。
+
+**验证**(本机,假 `pnpm` + 临时目录,四个场景跑通):①首轮构建失败→重建后成功并把 `dist/UI`
+拷到目标;②install 连续两次非零→`throw "pnpm install failed twice; last exit code 1"`;
+③install 退 0 但一个包都没链→`throw` 出三个包名;④两轮构建都失败→`throw "the Angular build
+failed twice"`。另单独验证了返回值陷阱:函数里必须 `pnpm ... | Out-Host`,`Build-UI` 才返回
+布尔;不加管道时返回的是「输出行 + 布尔」的数组(实测 2 项),`-not` 永远为假、重建分支永不触发。
+
+**仍未确认**:没有 CI 日志权限(匿名只可见注解),「`pnpm install` 中途失败」是从「注解不变 +
+少五分钟 + 目录在位而文件不在」推出来的,不是从日志里读到的。这版改法不依赖这条推断成立 ——
+无论依赖树是怎么坏的,重建一次都能覆盖;真坏了,第二轮编译的输出会直接出现在注解里。
+
 ## v1.2.1(2026-11-26)
 
 ### 修复:构建链路上三处补丁括号写错、一处字符串类型不匹配 —— `v1.1.9` 与 `main` 的 Windows 构建重新编得过

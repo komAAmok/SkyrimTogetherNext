@@ -534,8 +534,12 @@ void TransportService::OnConnected()
     // One line that answers it in either direction: a lite count of zero beside a
     // dropped file whose isLite is true is the defect, and a non-zero one closes
     // the question. tools/Scripts/check_lite_mod_path.py keeps this line alive.
-    spdlog::info("mod list: {} reported ({} lite), {} dropped by the standard id rule", request.UserMods.ModList.size(),
-                 liteReported, skipped);
+    //
+    // The two flags are here for support: "the server says I am not running SKSE"
+    // and "the server does not know I launch through MO2" are both answerable from
+    // this line without asking the player to enumerate their install.
+    spdlog::info("mod list: {} reported ({} lite), {} dropped by the standard id rule, skse={}, mo2={}",
+                 request.UserMods.ModList.size(), liteReported, skipped, request.SKSEActive, request.MO2Active);
 
     auto& modSystem = m_world.GetModSystem();
     if (pPlayer)

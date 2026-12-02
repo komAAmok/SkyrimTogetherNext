@@ -89,6 +89,31 @@
 **未做**:没有把队列深度打进心跳(读它要再加一把锁,收益不抵复杂度);`Send` 返回 `true` 表示
 "已交付给传输或已入队",调用方本来就都不看返回值。
 
+### 新增:连接时的 mod 自检 —— 双向对比服务器与本地的 mod 表
+
+**现象(代码可判)**:`ModSystem::HandleMods` 原来只报两个数:`not found locally`(服务器有、本地没有)
+和 lite 映射数。**反方向没有**:本地装了、服务器没有的 mod,它的每个 form 都会被发出去,而对面把
+`ModId` 映射到"碰巧占到那个 id 的 mod"或者解析不到 —— 玩家看到的是"我这边的东西别人看不见/变成了
+别的东西",日志里一个字的解释都没有。
+
+**改动**:
+
+- `Code/client/Systems/ModSystem.cpp`:
+  - 先把服务器 mod 名收进一个大小写无关的集合,再遍历本地 `ModManager::mods`,算出
+    `not on the server`(本地有、服务器没有)并逐个点名(最多 8 条,与既有上限一致)。
+  - 两个方向都只打印**前 8 个名字**,计数始终精确:一份贴进 issue 的日志要能读懂,不该是三十行。
+  - 汇总行扩成
+    `server mod list: N entries, L lite; lite mappings established: T, not found locally: U, not on the server: V`,
+    并在 U/V 任一非零时补一行 `mod check: the two mod lists differ ...` —— 两边一致时保持安静。
+  - 原来逐条 `error` 的 "Failed to find mod" 改成 `warn` 且限流:这不是本客户端的错误,是装的东西不一样。
+- `Code/client/Services/Generic/TransportService.cpp`:`mod list:` 那行补上 `skse=` / `mo2=`,
+  这两个标志本来就在认证包里发给服务器,现在本地日志也能回答"服务器说我没装 SKSE""它不知道我用 MO2"。
+
+**取舍**:自检只写日志,不进界面 —— 进界面要新增文案并补齐所有语言,单独一轮做。
+
+**未做**:hook 冲突检测。它需要 hook 库自己报告"目标函数在挂钩前就已不是原始序言",而
+`Libraries/TiltedHooks`、`TiltedReverse` 在本机没有检出,凭猜写一个探测器只会制造新的误报。
+
 ## v1.2.2(2026-12-01)
 
 ### 修复:自定义种族(issue #5)远端玩家头部隐形 —— 头部件列表的空槽与"只请求一次"(第三轮)

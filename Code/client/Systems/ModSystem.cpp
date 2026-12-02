@@ -7,6 +7,33 @@
 
 #include <Games/TES.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+#include <unordered_set>
+
+// How many names one direction of the self-check prints. The count is always exact;
+// the list is there to be actionable, not complete: a player with thirty missing
+// mods needs the first few and the number, not thirty lines in a log that gets
+// pasted into a bug report.
+static constexpr uint32_t kMaxReportedMods = 8;
+
+// File names are compared case-insensitively: the two sides read the same name
+// through different paths (the engine's own ModManager here, whatever the server
+// was configured with), and Windows does not distinguish the spellings anyway.
+static std::string LowerCaseName(const char* acpName)
+{
+    std::string name(acpName != nullptr ? acpName : "");
+
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](const unsigned char aCharacter)
+                   {
+                       return static_cast<char>(std::tolower(aCharacter));
+                   });
+
+    return name;
+}
+
 ModSystem::ModSystem(entt::dispatcher& aDispatcher) noexcept
 {
     std::memset(m_standardToServer, 0, sizeof(m_standardToServer));
@@ -102,10 +129,20 @@ void ModSystem::HandleMods(const Mods& acMods) noexcept
         uint32_t liteListed = 0;
         uint32_t unmapped = 0;
 
+        // The names the server knows, so the other direction - files installed here
+        // that the server never listed - can be answered at all. It could not be
+        // before: the old summary counted only what the server sent, which says
+        // nothing about the forms this client keeps sending that the far side can
+        // never resolve.
+        std::unordered_set<std::string> serverNames;
+        serverNames.reserve(acMods.ModList.size());
+
         for (const auto& mod : acMods.ModList)
         {
             if (mod.IsLite)
                 ++liteListed;
+
+            serverNames.insert(LowerCaseName(mod.Filename.c_str()));
 
             if (Mod* pMod = pModManager ? pModManager->GetByName(mod.Filename.c_str()) : nullptr)
             {
@@ -123,12 +160,51 @@ void ModSystem::HandleMods(const Mods& acMods) noexcept
             else
             {
                 ++unmapped;
-                spdlog::error("Failed to find mod {}, is lite? {}, id: {:X}", mod.Filename.c_str(), mod.IsLite, mod.Id);
+
+                // A setup difference, not a fault of this client: the server runs a
+                // mod this player does not have, so every form that mod adds arrives
+                // here as an id nothing can resolve. Named and counted so the reason
+                // "things from that player do not appear" has an answer.
+                if (unmapped <= kMaxReportedMods)
+                    spdlog::warn("mod check: the server has '{}' (lite={}), which is not installed here; its forms will not resolve",
+                                 mod.Filename.c_str(), mod.IsLite);
             }
         }
 
-        spdlog::info("server mod list: {} entries, {} lite; lite mappings established: {}, not found locally: {}",
-                     acMods.ModList.size(), liteListed, m_liteToServer.size(), unmapped);
+        // The direction nothing used to report: files this client loaded that the
+        // server never learned about, which means every form they add is sent with a
+        // mod id the other side cannot map back - or, worse, maps onto whichever mod
+        // happens to own that id there.
+        uint32_t notOnServer = 0;
+
+        if (pModManager != nullptr)
+        {
+            for (auto* pMod : pModManager->mods)
+            {
+                if (pMod == nullptr || !pMod->IsLoaded())
+                    continue;
+
+                if (serverNames.find(LowerCaseName(pMod->filename)) != serverNames.end())
+                    continue;
+
+                ++notOnServer;
+
+                if (notOnServer <= kMaxReportedMods)
+                    spdlog::warn("mod check: '{}' is installed here but the server does not have it; what it changes will not replicate",
+                                 pMod->filename);
+            }
+        }
+
+        spdlog::info("server mod list: {} entries, {} lite; lite mappings established: {}, not found locally: {}, not on the server: {}",
+                     acMods.ModList.size(), liteListed, m_liteToServer.size(), unmapped, notOnServer);
+
+        // One line that a support log can be judged by, in either direction. Printed
+        // only when there is something to say, because a matching setup is the common
+        // case and should stay quiet.
+        if (unmapped > 0 || notOnServer > 0)
+            spdlog::warn("mod check: the two mod lists differ - {} mod(s) here are missing on the server, {} mod(s) the server "
+                         "has are missing here. Forms from either side will not replicate; the first {} of each are named above.",
+                         notOnServer, unmapped, kMaxReportedMods);
     }
     catch (...)
     {

@@ -22128,3 +22128,46 @@ GitHub 每个步骤最多保留 **10 条 error 注解**。两轮编译各十条�
    结论必须跟着证据走。
 3. **本机与 CI 的差异要在同一维度上找**。「同一棵树」只在源码层面成立:安装器、链接方式、
    平台都是不同的,而故障恰恰长在这些不同上。
+## 172. 发布包的版本号不能取自矩阵 job 的输出
+
+### 172.1 症状
+
+v1.2.2 的 Release 只有 `SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip` 与
+`SkyrimTogetherNextServer-v1.2.2-sse1.6.1170.zip` 两个二进制资产。名字说的是「只服务 1.6.1170」,
+内容却是 latest(index 包,含 `SkyrimTogetherRuntime_1_5.dll`)。按名字判断的 1.5.x 玩家会直接跳过它,
+而它恰好就是给他的那个包。同时,本该叫 `...-v1.2.2.zip` 的那个文件根本不存在。
+
+### 172.2 机理
+
+1. `release.yml` 用一个矩阵 job(`build-windows`,腿为 `latest` / `1.6.1170`)产出 payload,
+   再用一个**单腿** job(`package`,腿只有 `latest`)组装并发布。
+2. 组装 job 的版本号写的是 `${{ needs.build-windows.outputs.str-version }}`。
+3. GitHub 对**矩阵 job** 的 output 取「最后完成的那条腿」的值 —— 调用方无法指定取哪条腿。
+   这一次 1.6.1170 腿后完成,于是单腿 job 拿到了 `v1.2.2-sse1.6.1170`。
+4. 于是「下载哪个 artifact」用的是自己的矩阵(对),「叫什么名字」用的是别人的矩阵(错),
+   两者在同一个 job 里分叉。
+
+### 172.3 判据
+
+- 一个 job 里,**输入**按自己的矩阵取、**输出名**按别人的矩阵取,就一定会分叉;
+  正确做法是让名字由**不依赖矩阵的东西**决定 —— 这里是 tag。
+- 发布产物可以直接核对:artifact 列表里那条 `Skyrim Together Next Release v1.2.2-sse1.6.1170`
+  就是「后缀来自 build job」的物证,不需要读日志。
+- 「包名说 A、内容是 B」比任何一个单独的错都危险:它不会被构建失败拦住,只会让用户走开。
+
+### 172.4 修法与取舍
+
+`package` job 自己从 tag 算版本:`fetch-depth: 0` + `git describe --tags` + `id: version`,
+所有 `$version` / `$serverVersion` / artifact 名改读 `steps.version.outputs.version`;
+`-sse<版本>` 后缀只在矩阵真加第二条腿时才生效。新增
+`Tools/Scripts/check_release_version_source.py` 并把「模糊输出」写成禁用项。
+
+### 172.5 教训
+
+1. **矩阵 job 的 output 是一条歧义通道**。它看起来像「那个 job 的结果」,实际是「最后一个完成的结果」;
+   在发布路径上,歧义等于随机。
+2. **名字也是产物**。这次没有任何编译错误、没有任何测试失败,错的只是文件名 —— 而对下载的人来说,
+   文件名就是唯一的说明。
+3. **判据要能自证**。查这件事不需要日志权限:artifact 名、workflow 文本、`latest` 腿的 DLL 断言,
+   三样都在仓库与 run 页面上。
+

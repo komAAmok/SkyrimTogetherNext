@@ -598,6 +598,47 @@ TypeScript 在 Windows runner 上把链接解析到真实路径;npm(本机与任
 方向,不是从日志里读到的直接证据(匿名看不到日志)。若下一轮仍失败,注解会给出链接类型与
 `index.d.ts` 是否存在,那时这条推断会被证实或推翻 —— 无论哪种,都比再猜一次强。
 
+### 修正:发布包被命名成 `-sse1.6.1170`,装的却是 latest 的内容(1.5.x 玩家会以为不支持自己)
+
+**现象**:v1.2.2 的 Release 上只有两个二进制资产,叫
+`SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip` 与 `SkyrimTogetherNextServer-v1.2.2-sse1.6.1170.zip`。
+按名字读,1.5.x 玩家会认为这个包不支持自己 —— 而这正好反了。
+
+**取证**(全部来自仓库内容与该 run 的可见信息,没有推测):
+
+- `release.yml` 的 `package` job 矩阵只有 `['latest']` 一条腿,它下载的 artifact 也按自己的矩阵拼名,
+  即无后缀的 `internal-job-files`;
+- 但它的版本号取自 `needs.build-windows.outputs.str-version`,而 `build-windows` 是
+  `['latest', '1.6.1170']` 两条腿的矩阵 —— GitHub 对矩阵 job 的输出取**最后完成的那条腿**,
+  这一次是 1.6.1170 腿;
+- 该 run 上传的 artifact 名字就是 `Skyrim Together Next Release v1.2.2-sse1.6.1170`,
+  证明那个后缀确实是从 build job 的输出流进 package job 的;
+- `latest` 腿的产物里必然有 `SkyrimTogetherRuntime_1_5.dll`:`windows.yml` 的
+  "Build the legacy 1.5.x client runtime" 在缺任何一个 DLL 时直接 `throw`,而给下一个 job 的 artifact
+  是整份上传 `$STR_BUILD_DIR`。
+
+结论:那个 zip 的**内容是 latest**(1.5.x–1.7.x 全部运行时),**名字是 1.6.1170**;而且因为
+`package` 矩阵只有 latest,发布里根本没有无后缀的包可以下载。
+
+**修法**:
+
+- `Checkout packaging inputs` 加 `fetch-depth: 0`(版本要从 tag 读,就得把 tag 取下来);
+- 新增 `id: version` 步骤跑 `git describe --tags`,校验形如 `v<数字>.<数字>`,写进 `$GITHUB_OUTPUT`;
+- `$version`(mod 与 server 两处)、`$serverVersion`、artifact 名全部改读
+  `steps.version.outputs.version`;`-sse<版本>` 后缀逻辑保留,只在矩阵真加第二条腿时才会用到;
+- 新增门禁 `Tools/Scripts/check_release_version_source.py`:禁止 `release.yml` 出现该矩阵输出、
+  要求 package job 有读 tag 的 `id: version` 步骤、要求两处版本赋值只指向该步骤、要求 `fetch-depth: 0`;
+  已接进 `Plugin gates`。三种变异各自被指名(还原模糊输出 / 换成别的表达式 / 去掉 `fetch-depth`)。
+
+**未做,并说明原因**:`check_package_metadata.py` 的 `OWN_TAG_SERIES = ('1.1.',)` 没有动。它把
+「本仓库自己的 tag 系列」写死成 1.1.x,于是 `GameFiles/Skyrim/fomod/info.xml` 里仍是
+`<Version>1.1.9</Version>` 也能通过 —— 该门禁对 1.2.x 这条线目前是睡着的。改它要处理上游同名
+`v1.2.x` tag 的撞名(上游也发 v1.2.0 … v1.8.x,同一个 tag 名在两边指向不同提交),不是一行能定的
+事;而发布包里的版本由 `Tools/Packaging/New-STNModPackage.ps1` 按 tag 盖章,玩家在 MO2 里看到的仍是
+1.2.2,所以这条留作**已知缺口**,不在这一提交里顺手改坏。
+
+## v1.2.1(2026-11-26)
+
 ## v1.2.1(2026-11-26)
 
 ## v1.2.1(2026-11-26)

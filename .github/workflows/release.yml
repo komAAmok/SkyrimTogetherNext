@@ -93,6 +93,30 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: true
+          # The release version is read from the tag below, so the tag has to
+          # be in the checkout.
+          fetch-depth: 0
+
+      # The version comes from the tag, not from the build job's output.
+      #
+      # That job is a matrix over game versions, and GitHub takes a matrix
+      # job's output from whichever leg finished last - not from a leg the
+      # caller named. #96 shipped exactly that: this job's matrix is "latest",
+      # it downloaded the "latest" payload, and it still named the archive
+      # SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip because the 1.6.1170 leg
+      # happened to finish last. A release asset whose name says 1.6.1170 and
+      # whose contents carry 1.5.x is worse than either alone: it tells a 1.5.x
+      # player the package is not for them.
+      - id: version
+        name: Read the release version from the tag
+        shell: pwsh
+        run: |
+          $version = (git describe --tags).Trim()
+          if ($version -notmatch '^v\d+\.\d+') {
+            throw "git describe did not yield a version tag: '$version'"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "release version: $version"
 
       - name: Download build and game files
         uses: actions/download-artifact@v5
@@ -122,7 +146,7 @@ jobs:
           # Per game version, as in windows.yml: the earlier one-version asset
           # name (SkyrimTogetherNextMod-v1.2.3.zip) is still what a "latest"
           # release produces.
-          $version = "${{ needs.build-windows.outputs.str-version }}"
+          $version = "${{ steps.version.outputs.version }}"
           if ('${{ matrix.skyrim-version }}' -ne 'latest') {
             $version = "$version-sse${{ matrix.skyrim-version }}"
           }
@@ -160,14 +184,14 @@ jobs:
         run: |
           # The mod package was already written by Tools/Packaging/New-STNModPackage.ps1,
           # which owns its archive name and contents; only the server is zipped here.
-          $version = "${{ needs.build-windows.outputs.str-version }}"
+          $version = "${{ steps.version.outputs.version }}"
           if ('${{ matrix.skyrim-version }}' -ne 'latest') {
             $version = "$version-sse${{ matrix.skyrim-version }}"
           }
           # The server is game-version independent - it was never built for one
           # runtime - so it keeps the plain name even in a matrix run rather than
           # publishing the same archive once per entry.
-          $serverVersion = "${{ needs.build-windows.outputs.str-version }}"
+          $serverVersion = "${{ steps.version.outputs.version }}"
           Compress-Archive -Path server-pack/* -DestinationPath "SkyrimTogetherNextServer-$serverVersion.zip"
           if (!(Test-Path "SkyrimTogetherNextMod-$version.zip")) {
             throw "mod package SkyrimTogetherNextMod-$version.zip was not produced"
@@ -176,7 +200,7 @@ jobs:
       - name: Upload as workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Skyrim Together Next Release ${{ needs.build-windows.outputs.str-version }}
+          name: Skyrim Together Next Release ${{ steps.version.outputs.version }}
           path: |
             SkyrimTogetherNextMod-*.zip
             SkyrimTogetherNextServer-*.zip

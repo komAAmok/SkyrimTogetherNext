@@ -77,6 +77,10 @@ on:
       # The package-metadata gate reads the installer metadata and the tag list.
       - 'Tools/Scripts/check_package_metadata.py'
       - 'GameFiles/Skyrim/fomod/**'
+      # The release-name gate reads the release workflow, whose version plumbing
+      # decides what the downloaded archive is called.
+      - 'Tools/Scripts/check_release_version_source.py'
+      - '.github/workflows/release.yml'
       # The map-coverage gate reads every shipped pre-AE map, both id manifests
       # and the client sources it counts ids in, so any of them can change it.
       - 'Tools/Scripts/check_map_coverage.py'
@@ -240,6 +244,10 @@ on:
       # tag list.
       - 'Tools/Scripts/check_package_metadata.py'
       - 'GameFiles/Skyrim/fomod/**'
+      # The release-name gate reads the release workflow, whose version plumbing
+      # decides what the downloaded archive is called.
+      - 'Tools/Scripts/check_release_version_source.py'
+      - '.github/workflows/release.yml'
       # And the map-coverage gate, which reads every shipped pre-AE map, both id
       # manifests and the client sources it counts ids in.
       - 'Tools/Scripts/check_map_coverage.py'
@@ -676,6 +684,14 @@ jobs:
       - name: Verify the installer metadata matches the release
         shell: pwsh
         run: python Tools/Scripts/check_package_metadata.py
+
+      # The archive's name is part of the release, and it was being taken from
+      # the build job's output - which for a matrix job is whichever leg
+      # finished last. v1.2.2 shipped a "latest" payload named sse1.6.1170: a
+      # 1.5.x player reads that and concludes the package is not for them.
+      - name: Verify the release archive is named from the tag
+        shell: pwsh
+        run: python Tools/Scripts/check_release_version_source.py
 
       # Ten pre-AE maps ship, one per 1.5.x build, and only the 1.5.97 one was
       # ever accounted for: an id the table does not carry resolves to the

@@ -133,6 +133,25 @@ void RunTiltedInit(const std::filesystem::path& acGamePath, const String& aExeVe
                          "legacy target.",
                          VersionDb::Get().GetLoadedVersionString());
     }
+    else
+    {
+        // Every AE patch site offset in Games/GamePatch.h was measured on 1.6.1170
+        // (Tools/ida/st_patch_offsets_1597.tsv is the alignment that produced the
+        // 1.5.x rows, and its ae_offset column is that IDB). At() has no equivalent
+        // of the legacy version gate yet, so on 1.6.318/1.6.640/1.7.x the same
+        // numbers are applied unverified. Saying which build they came from is the
+        // difference between "this menu patch is missing" and "this menu patch was
+        // aimed at an offset measured on another build" when someone reports it.
+        const bool cPatchSitesMeasured = VersionDb::Get().GetLoadedVersionString().rfind("1.6.1170", 0) == 0;
+
+        if (cPatchSitesMeasured)
+            spdlog::info("AE game version {}: patch site offsets were measured on this build",
+                         VersionDb::Get().GetLoadedVersionString());
+        else
+            spdlog::warn("AE game version {}: the patch site offsets in this build were measured on 1.6.1170 and are "
+                         "applied here unverified - a menu/QoL patch that misbehaves is the first suspect",
+                         VersionDb::Get().GetLoadedVersionString());
+    }
 
     TiltedOnlineApp::InstallHooks2();
     TP_HOOK_COMMIT;

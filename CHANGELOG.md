@@ -114,6 +114,35 @@
 **未做**:hook 冲突检测。它需要 hook 库自己报告"目标函数在挂钩前就已不是原始序言",而
 `Libraries/TiltedHooks`、`TiltedReverse` 在本机没有检出,凭猜写一个探测器只会制造新的误报。
 
+### 运行时布局:mod 表加了与版本无关的判据,启动日志说明补丁偏移量自哪一版
+
+**背景**:`Code/client/Games/TES.h` 里的 `static_assert(offsetof(Mod, standardId) == 0x478)` 一类断言
+只证明「本仓库的 struct 与硬编码常量一致」,它问不了引擎 —— 在 1.6.x 上编得过,不代表 1.7.x 上对。
+而 `GamePatch.h` 的 `At()` 对任何非 legacy 构建一律 `anchor + modern`,modern 那一列全部来自
+1.6.1170:`Tools/ida/st_patch_offsets_1597.tsv` 的表头写的就是「1.6.1170 patch site -> 1.5.97 offset」。
+legacy 侧有 `IsMeasuredFor("1.5.97")` 拒绝在没量过的 1.5.x 上落补丁,**AE 侧没有对应的门**。
+
+**mod 表这条链更隐蔽**:偏移一旦移位,`Mod::filename` 读到的就不是名字,认证包仍然能解析,服务器回一个
+不说原因的 mod-policy 踢,玩家与客服都只能看到「被踢了」。
+
+**改动**:
+
+- `Code/client/Services/Generic/TransportService.cpp`:遍历 mod 表时,在读名字之前先判两条与版本无关的
+  事实 —— 名字是 104 字节内以 NUL 结束、`.esp/.esm/.esl` 结尾的字符串;lite 的 id 在 12 位内
+  (从错误偏移读到的自由 `uint16` 有 93.75% 落在 `0xFFF` 以上)。任一不成立就 `warn` 一次,带第一个
+  异常项的序号与前十六字节,点名 `TES.h` 的偏移是嫌疑;异常项不再上线路。
+- `Code/client/main.cpp`:启动时把「这套补丁偏移是在哪一版上量的」说出来 —— 1.6.1170 上 `info`,
+  别的 AE 构建上 `warn`。1.5.x 侧早就有这句,AE 侧缺的是同一句话。
+- `docs/PITFALLS.md` §169 记录缺口与判据。
+
+**取舍(重要)**:没有给 `At()` 加 AE 版本门。加上就是「非 1.6.1170 跳过」,而 `projectile null check`
+是空指针兜底 —— 在没量过 1.6.640 的前提下,那是用「确定的缺失(崩溃兜底被关掉)」换「可能的错位」,
+不算改进。要让 1.6.640 可信需要一次实测,不是一行判断;在拿到之前,这里只把假设说清楚。
+
+**未做**:静态结构的运行时校验只覆盖 `Mod`/`ModManager` —— 它是认证包的唯一输入,也是唯一在每次连接时
+被完整遍历的结构。`TES`/`ProcessLists`/`INISettingCollection` 的偏移没有同等强度的引擎不变量可判,
+不加只会制造误报。
+
 ## v1.2.2(2026-12-01)
 
 ### 修复:自定义种族(issue #5)远端玩家头部隐形 —— 头部件列表的空槽与"只请求一次"(第三轮)

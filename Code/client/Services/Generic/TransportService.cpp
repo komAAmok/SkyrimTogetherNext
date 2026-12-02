@@ -461,6 +461,40 @@ void TransportService::ArmConnectionWatchdog(const std::string& acEndpoint) noex
     }
 }
 
+// A mod's filename is a NUL-terminated plugin name in a 104-byte array that this
+// client reaches by hand, at offsets compiled for one game build (Code/client/
+// Games/TES.h). On a build where those offsets have moved, every field read is
+// some other field: the authentication list becomes garbage that still parses,
+// and the server answers with a mod-policy kick that names nothing, so the player
+// has no way to say what happened. Checking the shape of four hundred names costs
+// nothing next to that.
+static bool IsPlausibleModFilename(const char* acpName) noexcept
+{
+    if (acpName == nullptr)
+        return false;
+
+    // Bounded by the array whether or not it is terminated: reading inside the
+    // object is safe, and an unterminated name is itself an answer.
+    size_t length = 0;
+    while (length < 104 && acpName[length] != '\0')
+        ++length;
+
+    if (length < 5 || length == 104)
+        return false;
+
+    const char* const cpExtension = acpName + length - 4;
+    if (cpExtension[0] != '.')
+        return false;
+
+    const auto lower = [](const char acCharacter) noexcept
+    {
+        return std::tolower(static_cast<unsigned char>(acCharacter));
+    };
+
+    return lower(cpExtension[1]) == 'e' && lower(cpExtension[2]) == 's' &&
+           (lower(cpExtension[3]) == 'm' || lower(cpExtension[3]) == 'p' || lower(cpExtension[3]) == 'l');
+}
+
 void TransportService::OnConnected()
 {
     AuthenticationRequest request{};
@@ -505,6 +539,11 @@ void TransportService::OnConnected()
     // exactly the logs that are collected.
     uint32_t liteReported = 0;
     uint32_t skipped = 0;
+    uint32_t entries = 0;
+    uint32_t implausibleNames = 0;
+    uint32_t outOfRangeLiteIds = 0;
+    uint32_t firstImplausibleIndex = 0;
+    std::string firstImplausibleBytes;
 
     // The manager is null before the engine builds it, and there is no list to walk
     // then; the summary below still runs, so the log keeps its shape either way.
@@ -512,6 +551,32 @@ void TransportService::OnConnected()
     {
         for (auto* pMod : cpModManager->mods)
         {
+            const uint32_t entryIndex = entries++;
+
+            // Checked before anything else reads the array or copies out of it: on
+            // a game build where the offsets moved, "filename" is some other field,
+            // and both the log line below and the wire entry after it would carry
+            // whatever bytes happen to sit there - padding included, since the name
+            // is 104 bytes inside a 0x480-byte object and nothing bounds a copy.
+            if (!IsPlausibleModFilename(pMod->filename))
+            {
+                if (implausibleNames++ == 0)
+                {
+                    static constexpr char kHex[] = "0123456789abcdef";
+
+                    firstImplausibleIndex = entryIndex;
+                    firstImplausibleBytes.reserve(32);
+                    for (size_t i = 0; i < 16; ++i)
+                    {
+                        const auto value = static_cast<unsigned char>(pMod->filename[i]);
+                        firstImplausibleBytes.push_back(kHex[value >> 4]);
+                        firstImplausibleBytes.push_back(kHex[value & 0xF]);
+                    }
+                }
+
+                continue;
+            }
+
             if (!pMod->IsLoaded())
             {
                 ++skipped;
@@ -527,8 +592,31 @@ void TransportService::OnConnected()
             entry.Filename = pMod->filename;
 
             if (pMod->IsLite())
+            {
                 ++liteReported;
+
+                // A lite index is twelve bits. Read from the wrong offset it is a
+                // free uint16, so one above 0xFFF says the offset is not the one
+                // this build was compiled for rather than that the game is odd.
+                if (pMod->liteId > 0xFFF)
+                    ++outOfRangeLiteIds;
+            }
         }
+    }
+
+    // A layout that has moved does not fail by itself: it produces a mod list that
+    // parses and is wrong, and the kick that follows names nothing. This is the one
+    // place the client reads those offsets on every connect, so it is where what
+    // came back is checked against what the engine promises - a plugin name in a
+    // 104-byte array, and a lite id inside its twelve bits. Both hold on every build
+    // the game ships; failing them means the offsets in Code/client/Games/TES.h
+    // belong to another build.
+    if (implausibleNames > 0 || outOfRangeLiteIds > 0)
+    {
+        spdlog::warn("mod layout: {} of {} entries do not read as plugin names (first at index {}, first sixteen "
+                     "bytes {}), {} lite ids above 0xFFF - the Mod offsets in Code/client/Games/TES.h are compiled "
+                     "for one game build, so on another build they are the suspect",
+                     implausibleNames, entries, firstImplausibleIndex, firstImplausibleBytes, outOfRangeLiteIds);
     }
 
     // One line that answers it in either direction: a lite count of zero beside a

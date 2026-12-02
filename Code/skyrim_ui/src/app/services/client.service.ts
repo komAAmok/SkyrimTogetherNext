@@ -113,6 +113,14 @@ export class ClientService implements OnDestroy {
   private _remainingReconnectionAttempt = environment.nbReconnectionAttempts;
 
   /**
+   * The pending automatic retry, if one is scheduled. Every explicit action
+   * (connect, disconnect, reconnect, teardown) cancels it: a retry that fires
+   * after the player already moved on would tear down the transport they just
+   * opened and drop them back to the menu.
+   */
+  private _reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
    * Instantiate.
    */
   public constructor(
@@ -164,6 +172,7 @@ export class ClientService implements OnDestroy {
    * Dispose.
    */
   public ngOnDestroy(): void {
+    this.cancelScheduledReconnect();
     skyrimtogether.off('init');
     skyrimtogether.off('activate');
     skyrimtogether.off('deactivate');
@@ -201,6 +210,9 @@ export class ClientService implements OnDestroy {
    * @param password Password or admin password
    */
   public connect(host: string, port: number, password = ''): void {
+    // A connect that the player asked for supersedes a retry they are still
+    // waiting on; the retry path itself clears the handle before calling in.
+    this.cancelScheduledReconnect();
     skyrimtogether.connect(host, port, password);
     this.isConnectionInProgressChange.next(true);
     this._host = host;
@@ -213,6 +225,7 @@ export class ClientService implements OnDestroy {
    * Disconnect from the server or cancel connection.
    */
   public disconnect(): void {
+    this.cancelScheduledReconnect();
     skyrimtogether.disconnect();
     this._remainingReconnectionAttempt = 0;
   }
@@ -295,6 +308,7 @@ export class ClientService implements OnDestroy {
    * to the address, port and password we last used.
    */
   public reconnect(): void {
+    this.cancelScheduledReconnect();
     skyrimtogether.abandonAttempt();
     this.connect(this._host, this._port, this._password);
 
@@ -359,6 +373,7 @@ export class ClientService implements OnDestroy {
    */
   private onConnect(): void {
     this.zone.run(async () => {
+      this.cancelScheduledReconnect();
       this._remainingReconnectionAttempt = environment.nbReconnectionAttempts;
       this.isConnectionInProgressChange.next(false);
       this.connectionStateChange.next(true);
@@ -383,6 +398,17 @@ export class ClientService implements OnDestroy {
         // drop the panel out of "connecting" while a retry is still running.
         skyrimtogether.abandonAttempt();
         this._remainingReconnectionAttempt--;
+
+        // The wait grows with every attempt. Without one the retries ran back to
+        // back: each failure costs only as long as the network needs to say so,
+        // so the whole budget could be spent before a restarting server came
+        // back, and the player stayed offline with the counter at zero. The
+        // jitter keeps every client of a restarted server from knocking at the
+        // same millisecond.
+        const delay = this.getReconnectDelay(
+          Math.max(0, environment.nbReconnectionAttempts - this._remainingReconnectionAttempt - 1),
+        );
+
         // The text asks for the number of attempts left, in every language, and
         // transloco prints a placeholder it was not handed as literal text - so
         // without this argument the player reads "{{remainingReconnectionAttempt}}
@@ -390,11 +416,46 @@ export class ClientService implements OnDestroy {
         this.chatService.pushSystemMessage('SERVICE.CLIENT.CONNECTION_LOST', {
           remainingReconnectionAttempt: this._remainingReconnectionAttempt,
         });
-        this.connect(this._host, this._port, this._password);
+
+        // The retry is still an attempt, so the panel stays in "connecting" for
+        // the whole wait rather than showing a disconnected client that comes
+        // back to life on its own.
+        this.isConnectionInProgressChange.next(true);
+        this.scheduleReconnect(delay);
       } else {
         this.chatService.pushSystemMessage('SERVICE.CLIENT.DISCONNECTED');
       }
     });
+  }
+
+  /**
+   * 2s, 4s, 8s, 16s... capped at 30s, each with ±20% jitter. The five attempts
+   * of a default budget then cover roughly a minute, which is the window a
+   * server restart actually needs.
+   */
+  private getReconnectDelay(attemptIndex: number): number {
+    const exponential = Math.min(2000 * Math.pow(2, attemptIndex), 30000);
+    const jitter = exponential * 0.2 * (Math.random() * 2 - 1);
+    return Math.round(exponential + jitter);
+  }
+
+  /**
+   * Starts the next automatic attempt after `delay` ms, replacing any retry
+   * already scheduled.
+   */
+  private scheduleReconnect(delay: number): void {
+    this.cancelScheduledReconnect();
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = undefined;
+      this.zone.run(() => this.connect(this._host, this._port, this._password));
+    }, delay);
+  }
+
+  private cancelScheduledReconnect(): void {
+    if (this._reconnectTimer !== undefined) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = undefined;
+    }
   }
 
   /**

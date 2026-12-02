@@ -64,7 +64,7 @@ FRAMEWORK_OPTIONS = {
         "step": "可选组件",
         "group": "按需勾选 · 联机文件已自动安装",
         "plugins": [
-            ("启动校验脚本(仅 1.6.x)",
+            ("启动校验脚本(1.6.x 及以上)",
              "进游戏时检测是否通过 Skyrim Together 启动,未通过则弹窗提醒。\n\n1.5.x 上这个检测依赖的接口无法工作,会一直误报\"Skyrim Together is not running\",所以默认不勾选。",
              "VerifyScript"),
             ("独立启动器(不用 MO2 时才需要)",
@@ -76,7 +76,7 @@ FRAMEWORK_OPTIONS = {
         "step": "Optional components",
         "group": "Pick what you need · multiplayer files install automatically",
         "plugins": [
-            ("Launch check script (1.6.x only)",
+            ("Launch check script (1.6.x and above)",
              "Warns you when the game was not started through Skyrim Together.\n\nThe interface it relies on does not work on 1.5.x, where it would always report \"Skyrim Together is not running\", so it is off by default.",
              "VerifyScript"),
             ("Standalone launcher (only without MO2)",

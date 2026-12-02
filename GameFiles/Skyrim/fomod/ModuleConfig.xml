@@ -283,7 +283,7 @@
             <optionalFileGroups order="Explicit">
                 <group name="按需勾选 · 联机文件已自动安装" type="SelectAny">
                     <plugins order="Explicit">
-                        <plugin name="启动校验脚本(仅 1.6.x)">
+                        <plugin name="启动校验脚本(1.6.x 及以上)">
                             <description>进游戏时检测是否通过 Skyrim Together 启动,未通过则弹窗提醒。
 
 1.5.x 上这个检测依赖的接口无法工作,会一直误报"Skyrim Together is not running",所以默认不勾选。</description>
@@ -544,7 +544,7 @@
             <optionalFileGroups order="Explicit">
                 <group name="Pick what you need · multiplayer files install automatically" type="SelectAny">
                     <plugins order="Explicit">
-                        <plugin name="Launch check script (1.6.x only)">
+                        <plugin name="Launch check script (1.6.x and above)">
                             <description>Warns you when the game was not started through Skyrim Together.
 
 The interface it relies on does not work on 1.5.x, where it would always report "Skyrim Together is not running", so it is off by default.</description>

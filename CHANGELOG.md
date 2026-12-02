@@ -143,6 +143,22 @@ legacy 侧有 `IsMeasuredFor("1.5.97")` 拒绝在没量过的 1.5.x 上落补丁
 被完整遍历的结构。`TES`/`ProcessLists`/`INISettingCollection` 的偏移没有同等强度的引擎不变量可判,
 不加只会制造误报。
 
+### mod 安装向导:启动校验脚本从「仅 1.6.x」改为「1.6.x 及以上」
+
+**背景**:这个可选组件在 FOMOD 里一直标着「启动校验脚本(仅 1.6.x)」/「Launch check script (1.6.x
+only)」,而同一个包的 `info.xml` 声明支持「1.5.x / 1.6.x / 1.7.x」—— 两处自相矛盾,1.7.x 的玩家会以为
+这个组件与自己无关。
+
+**改动**:
+
+- `Code/plugins/tools/merge_fomod.py` 的两处文案,并用 `generate` 重新生成
+  `GameFiles/Skyrim/fomod/ModuleConfig.xml`(生成器与产物同时改,`check` 子命令可复核)。
+- `GameFiles/Skyrim/fomod/info.xml` 的描述:「1.5.x / 1.6.x / 1.7.x」→「1.5.x / 1.6.x 及以上,含 1.7.x」,
+  英文「1.5.x / 1.6.x and above, including 1.7.x」。1.7.x 仍然点名,因为
+  `Tools/Scripts/check_package_metadata.py` 要求描述里出现运行时支持的每一个版本前缀(`1.5.`/`1.6.`/`1.7.`),
+  漏掉任何一个是门禁失败 —— 这条例外是门禁的判据,不是文案偏好。
+- 文案里「1.5.x 上这个检测依赖的接口无法工作」一句保留:它解释的是为什么默认不勾选,与版本区间无关。
+
 ## v1.2.2(2026-12-01)
 
 ### 修复:自定义种族(issue #5)远端玩家头部隐形 —— 头部件列表的空槽与"只请求一次"(第三轮)

@@ -93,12 +93,12 @@ void ModSystem::HandleMods(const Mods& acMods) noexcept
         // below, which is what an unresolvable mod is reported as.
         const auto pModManager = ModManager::Get();
 
-        // Counted and reported for the same reason the reporting loop names what
-        // it drops (Code/client/Services/Generic/TransportService.cpp): whether a
-        // lite file survives IsLoaded() is not established in this repository, and
-        // this pair of lines answers it from one player's log. Zero lite entries
-        // beside a reported lite file is the defect; a non-zero count with a
-        // non-zero mapping count is the path working end to end.
+        // Counted and reported for the same reason the reporting loop names what it
+        // drops (Code/client/Services/Generic/TransportService.cpp): a lite file
+        // passes IsLoaded() - the engine writes 0xFE into standardId for one, see
+        // docs/FOLLOW-UP.md section 6.5 - so lite entries are expected on this side
+        // and a zero mapping count beside a non-zero server lite count is the
+        // defect these two lines exist to make visible.
         uint32_t liteListed = 0;
         uint32_t unmapped = 0;
 

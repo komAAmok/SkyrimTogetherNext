@@ -95,22 +95,22 @@ struct Mod
 
     [[nodiscard]] uint16_t GetId() const noexcept { return IsLite() ? liteId : standardId; }
 
-    // NOTE for whoever reads IsLoaded() next: what the engine puts in standardId
-    // for a LITE file is not established anywhere in this repository, and the two
-    // candidates are opposites. 0xFF is its "not a standard file" value and a
-    // lite file is by definition not one, so IsLoaded() may be answering false
-    // for every ESL - which would matter, because TransportService uses it to
-    // decide what to report to the server: an ESL missing from that list is a mod
-    // the server never registers, so every form it adds loses its server id (and
-    // with the mod policy on, the server asks the player to install a mod they
-    // already have, which is a refusal they cannot resolve).
+    // What the engine puts in standardId for a LITE file is 0xFE, not 0xFF, so
+    // IsLoaded() is true for every ESL and the lite path below it is reachable.
     //
-    // The engine headers that would settle it are not in this tree, so the
-    // decision is not guessed at here: the reporting loop names every file it
-    // skips, with isLite/standardId/liteId, at the level the shipped build logs.
-    // One player log with an ESL installed answers it either way - see
-    // docs/FOLLOW-UP.md section 6 - and Tools/Scripts/check_lite_mod_path.py is
-    // what keeps that instrument, and the lite path below it, from disappearing.
+    // Taken from the 1.5.97 loader: at 0x14016d66f it does `mov dl, 0xfe` and then
+    // calls SetStandardId (0x14017c630), then writes the file's lite index with
+    // `mov word ptr [rdi+0x47a], bx` - which is also what pins liteId at 0x47A.
+    // The engine's own predicates are the same two tests this struct makes:
+    // IsLoaded() at 0x14017c670 is `cmp byte ptr [rcx+0x478], 0xff; setne al`, and
+    // IsLite() at 0x14017e160 reads bit 9 of the dword at 0x438, which SetLite
+    // (0x14017e140) sets with `or dword ptr [rcx+0x438], 0x200`.
+    //
+    // So the reporting loop in TransportService drops only files the engine did not
+    // load at all, not the ESL space. Evidence and method: docs/FOLLOW-UP.md
+    // section 6.5 and docs/PITFALLS.md section 165. Don't "fix" the 0xFF comparison
+    // to make ESLs pass - they already do; making it constant would report plugins
+    // the player does not have loaded.
 
     [[nodiscard]] uint32_t GetFormId(uint32_t aBaseId) const noexcept;
 };

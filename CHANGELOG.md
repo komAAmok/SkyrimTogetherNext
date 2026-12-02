@@ -7,6 +7,41 @@
 每个 tag(形如 `v1.0.20`)对应一个 Release,附上版本号相同的两个包——
 客户端 mod 与专用服务器。逐条提交的历史见 `git log` 与各次 PR。
 
+## 未发布(2026-12-02)
+
+### 查清:lite(ESL)文件不被 `Mod::IsLoaded()` 丢掉 —— 装载器写的是 `0xFE`(无行为变更)
+
+**背景**:仓库里长期挂着一个开放项(`docs/FOLLOW-UP.md` §6,`docs/PITFALLS.md` §133 起):
+认证包的 mod 列表由 `Mod::IsLoaded()`(`standardId != 0xFF`)决定成员资格,而 lite 文件
+「按定义不在标准空间」,所以 ESL 有可能被整类丢掉 —— 那样每个 ESL 的 form 都拿不到服务端 id
+(静默不同步),开了 mod policy 的服务器还会要求玩家安装一个他已经装好的 mod。
+
+**本轮取证**(`SkyrimSE.exe` 1.5.97,`image_base = 0x140000000`):
+
+| 位置 | 反汇编 | 结论 |
+| --- | --- | --- |
+| `0x14017c670` | `cmp byte ptr [rcx+0x478], 0xff` / `setne al` | 引擎的 `IsLoaded()` 就是 `standardId != 0xFF`,`standardId` 在 `+0x478` |
+| `0x14017e140` / `0x14017e160` | `or dword ptr [rcx+0x438], 0x200` / `mov eax,[rcx+0x438]; shr eax,9` | `IsLite()` 是 flags 第 9 位,与 `TES.h` 一致 |
+| `0x14016d66f` → `0x14016d676` → `0x14016d67b` | `mov dl, 0xfe` → `call SetStandardId` → `mov word ptr [rdi+0x47a], bx` | **lite 分支把 `0xFE` 写进 `standardId`**,lite 序号写进 `+0x47A` |
+| `0x14017c630` | `and dword[rcx+0x434],0xffffff` / `shl eax,0x18` / `or [rcx+0x434],eax` / `mov [rcx+0x478],dl` | `SetStandardId` 同时维护 form 前缀(`+0x434` 高 8 位)与 `+0x478` |
+
+同一条路径的非 lite 分支(`0x14016d692`)取标准序号后进同一个 `SetStandardId`,两条分支只差一个
+字节。**所以 `IsLoaded()` 对所有 ESL 为真,ESL 会被正常报给服务端,`ModSystem` 的 lite 映射链路
+首尾相接 —— 这不是缺陷。**
+
+**本轮改动(不动行为)**:
+
+- `Code/client/Games/TES.h`、`Code/client/Services/Generic/TransportService.cpp`、
+  `Code/client/Systems/ModSystem.cpp`:把「未定」的注释换成结论 + 取证位置,并写明
+  **不要**把 `standardId != 0xFF` 改成恒真(那会把禁用/缺 master 的插件也报上去,mod policy 反向误报)。
+- `docs/FOLLOW-UP.md` §6 改为**已决**,新增 §6.5(四段反汇编、残余风险、复现命令);
+  `docs/PITFALLS.md` 新增 §165。
+- `Tools/Scripts/check_lite_mod_path.py`:判据不变,说明从「问题可判定」改为「答案与证据在位」;
+  仪器保留 —— 它是 ESL 同步链路唯一的观测点,一份玩家日志仍能推翻这个结论。
+
+**未做**:没有在 1.6.x/1.7.x 上单独取证(布局由两个 runtime 的 `static_assert` 覆盖,语义属于装载器
+而非版本补丁点);若将来在 1.6 上真的看到 ESL 不同步,先在同一位置复核那条 `cmp ...,0xFF` 再谈改行为。
+
 ## v1.2.2(2026-12-01)
 
 ### 修复:自定义种族(issue #5)远端玩家头部隐形 —— 头部件列表的空槽与"只请求一次"(第三轮)

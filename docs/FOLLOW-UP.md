@@ -395,9 +395,13 @@ RVA。七张**有**这一行的表逐一验证了这个规则:
 
 ---
 
-## 6. 待验:lite(ESL)文件是否被 `Mod::IsLoaded()` 丢掉
+## 6. 已决:lite(ESL)文件不被 `Mod::IsLoaded()` 丢掉 —— 1.5.97 二进制取证
 
-**状态**:开放。**影响每一个装了 ESL 的玩家**;而在 1.6.1130+ 上,`_ResourcePack.esl`
+**状态**:**已决**(2026-12-02)。答案是「**通过**」:`standardId` 对 lite 文件是 `0xFE`,不是 `0xFF`,
+所以 `IsLoaded()` 为真、ESL 会被报给服务端,§6.2 表里的第二种后果不成立。取证过程与打印见 §6.5。
+`Tools/Scripts/check_lite_mod_path.py` 与本节的仪器**保留**:它同时是 ESL 同步链路上唯一的观测点,
+判据从「问题可判定」改成「答案、证据与该链路都在」。
+**影响每一个装了 ESL 的玩家**;而在 1.6.1130+ 上,`_ResourcePack.esl`
 (随游戏本体出货、且 `DiscoveryService::IsDefaultModlist` 的期望列表里就有它)**本身就是 ESL**,
 所以这条在 AE 上不是「某些人」的问题。
 **引入**:自认证包构建那一天起就有,`docs/PITFALLS.md` §133 首次把它变成可判定项。
@@ -481,6 +485,47 @@ server mod list: M entries, S lite; lite mappings established: T, not found loca
 (i) 对 lite 文件改用「是否出现在 loadorder 中」,还是
 (ii) 换一个能表达「已加载」的引擎字段(那时需要新的实测偏移)。
 **在此之前不改行为** —— 改成一个同样没有证据的写法,只是把不确定性换个地方放。
+
+### 6.5 答案:通过 —— 1.5.97 装载器给 lite 文件写 `standardId = 0xFE`
+
+取证对象:`D:\game\SkyrimSE\SkyrimSE.exe`(1.5.97,`image_base = 0x140000000`)。
+四段反汇编互相咬合,任何一段单独看都不够:
+
+| 位置 | 反汇编 | 它证明什么 |
+| --- | --- | --- |
+| `0x14017c670` | `cmp byte ptr [rcx+0x478], 0xff` / `setne al` | 引擎自己的 `IsLoaded()` 就是 `standardId != 0xFF`,字段在 `+0x478` —— 与 `TES.h` 逐字节相同 |
+| `0x14017e140` / `0x14017e160` | `or dword ptr [rcx+0x438], 0x200` / `mov eax,[rcx+0x438]; shr eax,9` | `IsLite()` 是 flags 第 9 位 —— 与 `TES.h` 的 `(flags >> 9) & 1` 相同 |
+| `0x14016d66f` ~ `0x14016d67b` | `mov dl, 0xfe` → `call 0x14017c630` → `mov word ptr [rdi+0x47a], bx` | **lite 分支把 0xFE 写进 standardId**,随后把 lite 序号写进 `+0x47A` |
+| `0x14017c630` | `and dword[rcx+0x434],0xffffff` / `shl eax,0x18` / `or [rcx+0x434],eax` / `mov [rcx+0x478],dl` | `SetStandardId` 同时维护 form 前缀(`+0x434` 高 8 位)与 `+0x478`,并证实 `liteId` 在 `+0x47A`(与两条 `static_assert` 相符) |
+
+同一条路径上的非 lite 分支在 `0x14016d692`:`call 0x140176ba0` 取标准序号,`movzx edx, al`,
+再进同一个 `SetStandardId`。**两条分支只有一个字节的差别:`0xFE` 对 lite,序号对标准。**
+
+因此:
+
+- `0xFE != 0xFF` ⇒ `IsLoaded()` 对所有 ESL 为**真** ⇒ 认证包把它们报给服务端;
+- 报上去的 `GetId()` 走 `liteId` 分支,与 `ModSystem::HandleMods` 填 `m_liteToServer`、
+  `GetServerModId` 的 `hiByte == 0xFE` 分支首尾相接;
+- 循环真正丢掉的,是**引擎根本没加载的文件**(禁用、缺 master),这个语义是对的。
+
+**残余**:取证只做了 1.5.97。1.6.x/1.7.x 的 RVA 不同,但 (a) `Mod` 的布局由 `static_assert`
+在两个 runtime 上编译期验证,(b) 这段代码属于装载器而非版本特有的补丁点。若将来有人在 1.6 上
+真的看到 ESL 不同步,先在同一位置复核 `cmp byte ptr [rcx+0x478], 0xff` 那条指令,再谈改行为。
+
+**复现**(任选其一):
+
+```powershell
+# 反汇编(必须传第三个参数,否则读的是 dll)
+python D:/sktest/_logs/pe.py 0x14016d640 0x14016d6a0 "D:/game/SkyrimSE/SkyrimSE.exe"
+python D:/sktest/_logs/pe.py 0x14017c630 0x14017c6a0 "D:/game/SkyrimSE/SkyrimSE.exe"
+python D:/sktest/_logs/pe.py 0x14017e140 0x14017e170 "D:/game/SkyrimSE/SkyrimSE.exe"
+
+# 日志判据(两名玩家都装 ESL 时)
+Select-String -Path D:/sktest/_logs/tp_client.log -Pattern 'mod list:|server mod list:'
+```
+
+日志里 `L > 0`(报上去的 lite 计数)与 `T > 0`(建立起来的 lite 映射)同时成立,就是这条链路
+在实机上跑通的证据;与本节的反汇编结论不矛盾。
 
 ---
 

@@ -405,18 +405,18 @@ void TransportService::OnConnected()
 
     auto* const cpModManager = ModManager::Get();
 
-    // IsLoaded() asks whether standardId is 0xFF, and 0xFF is also the engine's
-    // value for "not in the standard space" - which is what a lite (ESL) file is.
-    // Whether a loaded ESL therefore survives the test below is not established
-    // anywhere in this repository, and the two answers differ by a lot: a file
-    // this loop drops is a mod the server never registers, so every form it adds
-    // loses its server id, and with the mod policy on the server then asks the
-    // player to install a mod they already have - a refusal they cannot resolve.
+    // IsLoaded() asks whether standardId is 0xFF. A lite (ESL) file is not in the
+    // standard space, but the engine writes 0xFE into standardId for one, not 0xFF,
+    // so an ESL passes this loop and is reported. What the loop drops is therefore
+    // what the engine did not load at all. Evidence: 1.5.97 loader 0x14016d66f,
+    // docs/FOLLOW-UP.md section 6.5, docs/PITFALLS.md section 165.
     //
-    // So the loop reports what it drops, with the three fields that decide the
-    // question, and it does so at info rather than debug: the shipped build logs
-    // at info (TiltedOnlineApp leaves set_level(debug) commented out), so a debug
-    // line here would be invisible in exactly the logs that are collected.
+    // The loop still reports what it drops, with the three fields that decide the
+    // question, at info rather than debug: "dropped" and "should have been dropped"
+    // are different claims, and only a log from a machine we do not own can tell
+    // them apart. The shipped build logs at info (TiltedOnlineApp leaves
+    // set_level(debug) commented out), so a debug line here would be invisible in
+    // exactly the logs that are collected.
     uint32_t liteReported = 0;
     uint32_t skipped = 0;
 

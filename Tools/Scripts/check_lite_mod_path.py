@@ -1,42 +1,32 @@
 #!/usr/bin/env python3
-"""Keep the one open question about lite (ESL) files answerable from a user log.
+"""Keep the answer about lite (ESL) files, and the path it depends on, from drifting.
 
 The client reports its loaded files to the server (TransportService's
 authentication request), and the server assigns every later form id through that
 list (ModsComponent, then ModSystem on the way back). Membership is decided by
 Mod::IsLoaded(), which asks whether standardId is 0xFF.
 
-For a lite file that question is not answered anywhere in this repository: 0xFF
-is the engine's "not in the standard space" value and an ESL is by definition not
-in the standard space, so IsLoaded() may be false for every ESL. The engine
-headers that would settle it are not in this tree, and the two answers differ by
-a lot:
+That question is answered as of 2026-12-02, from the 1.5.97 loader: a lite file
+gets standardId = 0xFE (0x14016d66f `mov dl, 0xfe` into SetStandardId at
+0x14017c630), not 0xFF, so IsLoaded() is true for every ESL and the lite path
+below it is reachable. The engine's own predicates are the same two tests
+(TES.h and 0x14017c670 / 0x14017e160). See docs/FOLLOW-UP.md section 6.5 and
+docs/PITFALLS.md section 165.
 
-  * if lite files pass, the lite path below them works (ModSystem fills
-    m_liteToServer and resolves 0xFE form ids through it);
-  * if they do not, every form an ESL adds loses its server id, and with the mod
-    policy on the server asks the player to install a mod they already have - a
-    refusal they cannot resolve.
+The gate is kept rather than retired, because the same code is the only
+observation point the ESL sync path has. It does not judge the engine's behaviour
+any more - it pins what would quietly make the answer, or the path, stop being
+true:
 
-Guessing is not a fix, so the decision is instrumented instead: the reporting loop
-names each file it drops with isLite/standardId/liteId, and both ends of the lite
-path report their counts, all at info - the level the shipped build logs at, since
-TiltedOnlineApp leaves set_level(debug) commented out. One player log with an ESL
-installed closes the question in either direction, which is docs/FOLLOW-UP.md
-section 6.
-
-This gate is what keeps that possible. It does not judge the engine's behaviour -
-it cannot - it checks the things whose disappearance would quietly make the
-question unanswerable again:
-
-  * the diagnostic exists, names the three deciding fields, and is not at a level
-    the shipped build filters out;
+  * the dropped-file diagnostic still exists, names the three deciding fields
+    (isLite/standardId/liteId) and stays at a level the shipped build prints, so
+    a log from a machine we do not own can still contradict the answer;
   * the counts that make it a yes/no answer are still reported at both ends;
   * the lite path itself is still wired (the maps m_liteToServer fills, and the
     0xFE lookup that reads it);
   * the struct fields and assertions the diagnostic reads still exist;
-  * the open item is still recorded, so the instrument and the gap it exists for
-    are retired together rather than one at a time.
+  * the answered item is still recorded, so the instrument and the reasoning
+    behind it are retired together rather than one at a time.
 
     python Tools/Scripts/check_lite_mod_path.py          # the gate
     python Tools/Scripts/check_lite_mod_path.py --list   # show what is checked
@@ -177,19 +167,20 @@ def check(failures: list[str], notes: list[str]) -> int:
     follow_up = read(FOLLOW_UP)
     if not re.search(r'^## 6\. ', follow_up, re.M):
         failures.append(
-            f'{FOLLOW_UP}: the open item about lite files (section 6) is gone while the instrument '
-            f'remains; either the question was answered - then drop this gate and the instrumentation '
-            f'in the same commit - or the record was lost')
+            f'{FOLLOW_UP}: the item about lite files (section 6) is gone while the instrument '
+            f'remains; the reasoning that makes this gate worth keeping lives there, and the two '
+            f'must be retired together')
     elif 'check_lite_mod_path.py' not in follow_up:
         failures.append(
             f'{FOLLOW_UP}: section 6 no longer names check_lite_mod_path.py, so the item and the gate '
-            f'that keeps it answerable are no longer tied together')
+            f'that pins it are no longer tied together')
     else:
         checks += 1
 
     notes.append(
-        'the lite-file question is still open: one log with an ESL installed answers it (see the '
-        '"mod list:" and "server mod list:" lines)')
+        'the lite-file answer (standardId 0xFE, so IsLoaded() passes) and the path it depends on '
+        'are both still pinned; the "mod list:" / "server mod list:" lines are what a player log '
+        'can still use to contradict the answer')
 
     return checks
 

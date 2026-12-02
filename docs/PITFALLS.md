@@ -21869,3 +21869,50 @@ cd D:/sktest/SkyrimTogetherNext; python Tools/Scripts/check_facegen_scope.py
    *数据形态*(表的内容、表的声明方式),而不是先去比版本。
 4. **修不变量必须落到门禁**。压缩 null、无脸部件清零、不许分配、watch 有预算且会移除自己——
    这四条里任何一条被下一轮「顺手简化」掉,现象都会回到一句「头看不见」。
+
+## 165. 2026-12-02 场次:lite(ESL)的 `IsLoaded()` 不是「未定」——装载器写的是 `0xFE`,而门禁把「没定」当成了判据
+
+**结论文档**:`docs/FOLLOW-UP.md` §6(已决)。**取证对象**:`SkyrimSE.exe` 1.5.97,`image_base = 0x140000000`。
+
+### 165.1 这条为什么值得记
+
+仓库里有一条自述开放项(§133 引入、FOLLOW-UP §6 展开)大意是:**lite 文件的 `standardId` 到底是
+`0xFF` 还是别的,本仓库无法回答**。它真实的影响面很大:认证包里的 mod 列表是服务端认识客户端 mod 的
+唯一入口,如果 ESL 被这条过滤器丢掉,那么该 ESL 加的每个 form 都拿不到服务端 id(静默不同步),
+开了 mod policy 的服务器还会反过来要求玩家「安装」一个他已经装好的 mod。1.6.1130+ 上随游戏出货的
+`_ResourcePack.esl` 本身就是 ESL,所以这不是边缘配置。
+
+对这类问题,正确的答案是**取证**,不是把 `standardId != 0xFF` 改成恒真。
+
+### 165.2 四段咬合的证据
+
+| 位置 | 反汇编 | 证明 |
+| --- | --- | --- |
+| `0x14017c670` | `cmp byte ptr [rcx+0x478], 0xff` / `setne al` | 引擎的 `IsLoaded()` 就是 `standardId != 0xFF`,`standardId` 在 `+0x478` |
+| `0x14017e140` / `0x14017e160` | `or dword ptr [rcx+0x438], 0x200` / `mov eax,[rcx+0x438]; shr eax,9` | `IsLite()` 是 flags 第 9 位 |
+| `0x14016d66f` → `0x14016d676` → `0x14016d67b` | `mov dl, 0xfe` → `call 0x14017c630` → `mov word ptr [rdi+0x47a], bx` | **lite 分支把 `0xFE` 写进 `standardId`**,lite 序号写进 `+0x47A` |
+| `0x14017c630` | `and dword[rcx+0x434],0xffffff` / `shl eax,0x18` / `or [rcx+0x434],eax` / `mov [rcx+0x478],dl` | `SetStandardId` 同时维护 form 前缀(`+0x434` 高 8 位)与 `+0x478`;`liteId` 确在 `+0x47A` |
+
+同一函数的非 lite 分支在 `0x14016d692`:`call 0x140176ba0` 取标准序号 → `movzx edx, al` → 同一个
+`SetStandardId`。**两条分支只差一个字节:`0xFE` 对 lite,序号对标准。**
+
+于是 `IsLoaded()` 对所有 ESL 为真,`TransportService` 的循环只丢「引擎没加载的文件」;`GetId()` 走
+`liteId`,`ModSystem` 的 `m_liteToServer` 与 `hiByte == 0xFE` 首尾相接 —— 这条链路本来是对的。
+
+### 165.3 本轮改了什么(没有改行为)
+
+1. `Code/client/Games/TES.h`、`TransportService.cpp`、`ModSystem.cpp` 里「未定」的注释换成结论 +
+   取证位置 + 一句「不要把它改成恒真」(恒真会把禁用插件也报上去,mod policy 反向误报)。
+2. `docs/FOLLOW-UP.md` §6 状态改为**已决**,新增 §6.5 记录四段反汇编、残余(只做了 1.5.97)与复现命令。
+3. `Tools/Scripts/check_lite_mod_path.py`:判据不变(lite 链路、三个判据字段、两侧计数都还要在),
+   说明从「问题可判定」改为「答案与证据在位」—— 仪器保留,因为它是 ESL 同步唯一的观测点,
+   而且一份玩家日志仍然可以推翻这个结论。
+
+### 165.4 教训
+
+1. **「本仓库无法回答」不等于「无法回答」**。这里要的只是四条指令:引擎自己的谓词、lite 标志位的
+   设置者、装载器给 lite 分支写什么、以及 `SetStandardId` 落哪个偏移。一条 `mov dl, 0xfe` 就够了。
+2. **`0xFE` 与 `0xFF` 只差一位,后果差一个 mod 空间**。凡是「哨兵值决定整类对象是否被处理」的地方,
+   都必须拿二进制确认,不能靠命名推断。
+3. **判据要写成「问题 + 仪器一起退休」**。这次答案是「通过」,仪器仍然有用,所以保留仪器、改判据;
+   如果当时是「被丢掉」,那么修完就该把两个一起删。两种收尾都要显式写下来。

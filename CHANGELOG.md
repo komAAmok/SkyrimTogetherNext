@@ -563,6 +563,43 @@ failed twice"`。另单独验证了返回值陷阱:函数里必须 `pnpm ... | O
 少五分钟 + 目录在位而文件不在」推出来的,不是从日志里读到的。这版改法不依赖这条推断成立 ——
 无论依赖树是怎么坏的,重建一次都能覆盖;真坏了,第二轮编译的输出会直接出现在注解里。
 
+### 三修正:退出码补上之后仍然红 —— 问题在依赖树的形状,不在安装是否完成
+
+**证据**:`#201`(`edeb7471`,相对上一条只改了两个 README 的文本)在同一处失败,但注解里多了一条
+我们自己打的 warning:「the Angular build rejected the first dependency tree; rebuilding it from
+scratch」。这条 warning 同时说明四件事:
+
+- `pnpm install` **两次都退出 0** —— 否则先出现的是 `pnpm install exited N (attempt 1 of 2)`;
+- 逐包 `package.json` 检查通过 —— 否则会是那条 `node_modules is missing ...` 的 throw;
+- 删 store、清 `node_modules`、重装之后,**第二轮编译仍然报同样十条**;
+- 注解区仍是「10 errors」—— GitHub 每步最多 10 条 error 注解,两轮各十条被截断成同一批。
+
+于是「安装中途死掉」也被推翻。三个解释依次被自己的下一轮实验证伪:pnpm 缓存 → 空的依赖树 →
+装了一半的树。
+
+**剩下的解释只有树的形状**。pnpm 默认 `node-linker=isolated`:虚拟 store + 每个包一条符号链接,
+TypeScript 在 Windows runner 上把链接解析到真实路径;npm(本机与任何非 pnpm 环境)给的是扁平真实
+目录。项目 `.npmrc` 从没设过 linker,所以 CI 与本机一直是两种形状 ——「同一棵树本机能编、CI 不能」
+正是这个差异的形状,而故障恰好只在 CI 上随机出现。
+
+**改法**:
+
+- `pnpm install --config.node-linker=hoisted`:pnpm 官方给「工具链跟不动符号链接」的开关,包在
+  `node_modules/<name>` 落地为真实目录,与 npm 的形状一致。版本仍由 `pnpm-lock.yaml` 决定,
+  变的是形状不是内容。
+- `Setup pnpm` 的 `version: 9` 改成 `9.15.9`:`9` 每次装当时最新的 9.x,而故障在没有任何提交动过
+  UI 的情况下开始出现 —— 安装器本身是个活动部件。
+- 失败注解带探针:`pnpm`/`node` 版本、`@angular/core` 的 `LinkType`/`Target`、目录条目数、
+  `index.d.ts` 是否存在、包版本。**日志要登录,注解不要** —— 诊断信息必须走注解,否则下一轮还是
+  只能看到那十条。
+- 上一轮的退出码检查与「编译器拒绝就重建一次」保留:它们各自是独立成立的缺陷与保护。
+
+**没有验证到的**:`node-linker=hoisted` 是按「安装成功、树非空、编译器仍解析不到」这一事实选的
+方向,不是从日志里读到的直接证据(匿名看不到日志)。若下一轮仍失败,注解会给出链接类型与
+`index.d.ts` 是否存在,那时这条推断会被证实或推翻 —— 无论哪种,都比再猜一次强。
+
+## v1.2.1(2026-11-26)
+
 ## v1.2.1(2026-11-26)
 
 ### 修复:构建链路上三处补丁括号写错、一处字符串类型不匹配 —— `v1.1.9` 与 `main` 的 Windows 构建重新编得过

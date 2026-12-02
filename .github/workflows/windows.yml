@@ -670,22 +670,31 @@ jobs:
         with:
           version: 9
 
-      # The pnpm store used to be cached here. That cache was the first
-      # suspect for the "Cannot find module '@angular/core'" failures, and
-      # dropping it did turn #197 and #198 green - but #199 failed the same
-      # way on a fresh store, so the cache was not the cause, or not the only
-      # one. What the step was actually doing wrong needs no logs to see: pwsh
-      # does not stop on a native command's non-zero exit, so a `pnpm install`
-      # that died halfway - one failed fetch, a full disk - carried straight on
-      # to the checks and to the compiler. pnpm links package directories as it
-      # goes and fills them in afterwards, so a killed install leaves a
-      # node_modules where every package.json is present and the files those
-      # manifests point at are not. The compiler then reports the same ten
-      # @angular errors, which reads like a source defect and is not one.
+      # Four runs failed in "Build the UI" with the same ten "Cannot find
+      # module '@angular/*'" errors on a source tree that builds locally. Two
+      # explanations have been retired by evidence rather than argument:
       #
-      # Hence: check every exit code, retry the install once (a single failed
-      # fetch is the usual reason), and rebuild the tree from scratch if the
-      # compiler still refuses the result - then report what it said.
+      #   - The pnpm store cache. Removing it turned #197/#198 green, then
+      #     #199 failed on a store downloaded fresh.
+      #   - A half-finished install. #201 shows pnpm install exiting 0 on both
+      #     attempts (the retry never fired), every manifest package.json
+      #     present, and the compiler still refusing @angular/core.
+      #
+      # What is left is how pnpm builds the tree: its default linker is a
+      # virtual store plus one symlink per package. `node-linker=hoisted` is
+      # pnpm's own answer for toolchains that cannot follow that layout - every
+      # package lands at node_modules/<name> as a real directory, which is the
+      # shape the same build already gets outside CI. The lockfile still picks
+      # the versions, so this changes the shape of the tree, not its contents.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # Pinned. `version: 9` installs whatever 9.x was published last, so
+          # the installer was a moving part in an intermittent failure that no
+          # commit had touched. 9.15.9 is the version this tree was last built
+          # with by hand.
+          version: 9.15.9
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -699,18 +708,18 @@ jobs:
           $ui = 'Code/skyrim_ui'
           $free = [math]::Round((Get-Item $ui).PSDrive.Free / 1GB, 1)
           Write-Host "free space before the UI build: $free GB"
+          Write-Host "::notice::toolchain: pnpm $(pnpm --version), node $(node --version)"
 
-          # node_modules is not cached either, but wiping it makes the install
-          # unconditional: nothing from an earlier step can be mistaken for the
-          # result of this one. pwsh does not fail a step on a native command's
-          # exit code, so an install killed halfway would otherwise reach the
-          # compiler and be reported as ten missing @angular modules.
+          # node_modules is never reused: nothing from an earlier step can be
+          # mistaken for the result of this one. pwsh does not fail a step on a
+          # native command's exit code, so a killed install would otherwise
+          # reach the compiler and be reported as ten missing @angular modules.
           function Install-UI {
             if (Test-Path "$ui/node_modules") {
               Remove-Item -Recurse -Force "$ui/node_modules"
             }
             for ($attempt = 1; $attempt -le 2; $attempt++) {
-              pnpm --prefix $ui/ install | Out-Host
+              pnpm --prefix $ui/ install --config.node-linker=hoisted | Out-Host
               if ($LASTEXITCODE -eq 0) { return }
               Write-Host "::warning::pnpm install exited $LASTEXITCODE (attempt $attempt of 2)"
             }
@@ -739,6 +748,23 @@ jobs:
             return ($code -eq 0) -and (Test-Path "$ui/dist/UI")
           }
 
+          # Everything a failure report needs, in the annotation: the logs need
+          # a login, the annotations do not.
+          function Probe-Angular {
+            $parts = @()
+            $p = "$ui/node_modules/@angular/core"
+            if (Test-Path $p) {
+              $item = Get-Item $p -Force
+              $parts += "core link=$($item.LinkType) target=$($item.Target)"
+              $parts += "core entries=$(@(Get-ChildItem $p -Force -ErrorAction SilentlyContinue).Count)"
+              $parts += "index.d.ts=$(Test-Path "$p/index.d.ts")"
+              $parts += "pkg=$(try { (Get-Content "$p/package.json" -Raw | ConvertFrom-Json).version } catch { 'unreadable' })"
+            } else {
+              $parts += "@angular/core absent"
+            }
+            return ($parts -join '; ')
+          }
+
           Install-UI
           Assert-DepsLinked
           if (-not (Build-UI)) {
@@ -759,7 +785,7 @@ jobs:
             Install-UI
             Assert-DepsLinked
             if (-not (Build-UI)) {
-              throw "the Angular build failed twice; the second run is the one to read"
+              throw "the Angular build failed twice. $(Probe-Angular)"
             }
           }
           cp -r $ui/dist/UI ${{ env.STR_BUILD_DIR }}

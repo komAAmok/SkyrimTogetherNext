@@ -225,3 +225,42 @@ jobs:
             SkyrimTogetherNextServer-*.zip
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+      # A release only ever grows: an upload replaces the asset with the same
+      # name and keeps every asset with a different one. That is how v1.2.2 came
+      # to show four archives - #96's two, named with the suffix the packaging
+      # job used to take from the last matrix leg, plus #98's two - and a player
+      # choosing from that list has no way to tell which pair is current.
+      #
+      # So once this run has published, the release is reduced to exactly the
+      # archives this run wrote. Scoped to SkyrimTogetherNext*.zip, so anything
+      # else attached to the release is left alone; and a cleanup failure warns
+      # instead of failing a release that is already published.
+      - name: Leave only the archives this run produced
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $keep = @(Get-ChildItem -Filter 'SkyrimTogetherNext*.zip' | ForEach-Object { $_.Name })
+          if ($keep.Count -eq 0) { throw 'no archives on disk to keep; refusing to prune the release' }
+          Write-Host "keeping: $($keep -join ', ')"
+          $listed = @(gh release view $tag --json assets --jq '.assets[].name' 2>$null)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::could not list the assets of $tag; nothing was pruned"
+            exit 0
+          }
+          $stale = @($listed | Where-Object { $_ -like 'SkyrimTogetherNext*.zip' -and $keep -notcontains $_ })
+          if ($stale.Count -eq 0) {
+            Write-Host 'the release already holds only this run''s archives'
+            exit 0
+          }
+          foreach ($name in $stale) {
+            gh release delete-asset $tag $name --yes
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "::notice::removed stale release asset $name"
+            } else {
+              Write-Host "::warning::could not remove $name; it stays on the release"
+            }
+          }

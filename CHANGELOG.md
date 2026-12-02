@@ -305,6 +305,31 @@ DLL**:栈里 `SkyrimTogetherRuntime` 只出现在 VEH 的 #00/#01 两帧,业务�
 **验证**:本机没有 xmake/MSVC,按 PITFALLS §1 不做本地编译,由 CI 的 Windows 构建确认。
 崩溃报告的三处改动不影响正常路径,只在崩溃时生效。
 
+### 修正:CI 把「半恢复的 pnpm 依赖树」当成完整的,UI 构建报 `Cannot find module '@angular/core'`
+
+**现象**:`v1.2.2` 的 tag 构建(`Release build #91`)里,`build-windows (1.6.1170)` 这条矩阵腿在
+`Build the UI` 一步失败,注解是十条 `Cannot find module '@angular/core' / '@angular/animations' /
+'@angular/platform-browser' or its corresponding type declarations`;当时同 commit 的另一条腿还在
+编译 C++,而 `v1.2.1`(#89)走同一个 workflow 是通过的。
+
+**这不是源码缺陷**:同一棵树在本机 `pnpm install` + `pnpm deploy:production`(pnpm 9.15.9 / Node 22)
+零错误构建(`main.js 567.48 kB`,36 秒)。`tsconfig.base.json` 没有 `paths` 重映射,`@angular/*`
+按 node 规则从 `node_modules` 解析,所以那十条只能说明那份 `node_modules` 里「目录在、文件不在」——
+TypeScript 找不到的是包本身,不是模板里的某个成员。
+
+**根因**:`actions/setup-node` 的 `cache: 'pnpm'` 恢复的是 pnpm 的内容寻址 store,索引(`index/`)
+与文件(`files/`)不是一次写成的;半恢复的 store 仍能通过 pnpm 自己的完整性检查,于是 `pnpm install`
+几秒钟就「成功」,把索引里有、磁盘上没有的包链接进 `node_modules`。首次失败的表现因此是编译器而不
+是安装器,看起来像代码问题。
+
+**修法**(`.github/workflows/windows.yml` 的 `Build the UI`):install 之后用 `package.json` 的
+`dependencies` + `devDependencies` 逐包 `Test-Path node_modules/<name>/package.json`,缺任何一个就
+`pnpm install --force` 重建依赖树并复验,仍缺则 `throw` 出具体包名。依赖树健康时这一步只多一次文件
+存在性检查。
+
+**未做**:没有把 `pnpm-lock.yaml` 升级到 v9 格式(本机 pnpm 9 会顺手改写它,九千行)。`v1.2.1` 用同一份
+v6 锁文件是装得上的,把锁文件升级和这次修复混在一个提交里,会让下一次故障更难归因。
+
 ## v1.2.1(2026-11-26)
 
 ### 修复:构建链路上三处补丁括号写错、一处字符串类型不匹配 —— `v1.1.9` 与 `main` 的 Windows 构建重新编得过

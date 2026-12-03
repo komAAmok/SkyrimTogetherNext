@@ -6,6 +6,21 @@ on:
     branches:
       - main
       - prerel
+  workflow_dispatch:
+    inputs:
+      # A push build cannot hand anybody a playable client: its only artifact is
+      # the plugin bundle, and release.yml runs on a tag. A measurement build
+      # (docs/PITFALLS.md 173) has to be playable by the person who reads the
+      # numbers, so a manual run can ask for the dry-run package - the same file
+      # the packaging step already verifies, with a placeholder version.
+      upload-test-package:
+        description: 'Upload the dry-run mod package (installable; its version reads v0.0.0-dryrun)'
+        type: boolean
+        default: true
+      build-mode:
+        description: 'xmake build mode'
+        type: string
+        default: 'releasedbg'
   workflow_call:
     inputs:
       build-mode:
@@ -908,3 +923,14 @@ jobs:
           $zip = Get-ChildItem 'dist-dryrun' -Filter '*.zip' | Select-Object -First 1
           if (-not $zip) { throw 'packaging produced no archive' }
           Write-Host "dry run produced $($zip.Name) ($([math]::Round($zip.Length/1MB,1)) MB)"
+
+      # The dry-run package is the whole point of a manual measurement build: the
+      # version string is the placeholder above, so it cannot be mistaken for a
+      # release, while the DLLs and the esp inside are the ones this commit built.
+      - name: Upload the dry-run mod package
+        if: ${{ inputs.upload-test-package && steps.plugins.outputs.present == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stn-test-package
+          retention-days: 3
+          path: dist-dryrun/*.zip

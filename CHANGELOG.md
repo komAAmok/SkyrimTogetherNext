@@ -181,6 +181,23 @@ only)」,而同一个包的 `info.xml` 声明支持「1.5.x / 1.6.x / 1.7.x」�
   漏掉任何一个是门禁失败 —— 这条例外是门禁的判据,不是文案偏好。
 - 文案里「1.5.x 上这个检测依赖的接口无法工作」一句保留:它解释的是为什么默认不勾选,与版本区间无关。
 
+### 追加:让"量卡顿"这件事有可运行的构建
+
+帧预算的日志只存在于 `50b453f` 之后的构建里,而 `v1.2.2` 的发布包出自 `a66450ce` ——
+它没有这段插桩。push 触发的 `Build windows` 又只上传 `plugin-artifacts`(插件包),
+`release.yml` 只在打 tag 时跑。结果是:插桩写好了,拿到数字的人却装不上。
+
+`windows.yml` 新增手动触发 `workflow_dispatch`:
+
+- `upload-test-package`(默认开):把打包 dry-run 已经产出的 `dist-dryrun/*.zip`
+  作为 `stn-test-package` 上传,保留 3 天。包里的 DLL 与 esp 就是这个提交编的,
+  版本号是占位符 `v0.0.0-dryrun`,不会被误当发布。
+- `build-mode`(默认 `releasedbg`):手动跑时把构建模式说明白,不必依赖
+  push 触发下 `inputs.build-mode` 为空的兜底路径。
+
+push 与 pull_request 的行为一字未改:两个新 input 在非手动触发时都是空值,
+上传步骤的条件为假。
+
 ## v1.2.2(2026-12-01)
 
 ### 修复:自定义种族(issue #5)远端玩家头部隐形 —— 头部件列表的空槽与"只请求一次"(第三轮)

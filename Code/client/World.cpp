@@ -22,6 +22,7 @@
 #include <Services/WeatherService.h>
 #include <Services/MapService.h>
 #include <Services/PluginMessagingService.h>
+#include <Services/TickBudget.h>
 
 #include <Messages/NotifyPluginMessaging.h>
 
@@ -99,11 +100,87 @@ void World::Update() noexcept
     const auto cDeltaSeconds = WireLimits::ClampFrameDelta(
         std::chrono::duration_cast<std::chrono::duration<double>>(cDelta).count());
 
-    m_dispatcher.trigger(PreUpdateEvent(cDeltaSeconds));
+    {
+        TickBudget::Scope preUpdate(TickBudget::Phase::kPreUpdate);
+        m_dispatcher.trigger(PreUpdateEvent(cDeltaSeconds));
+    }
 
-    // Force run this before so we get the tasks scheduled to run
-    m_runner.OnUpdate(UpdateEvent(cDeltaSeconds));
-    m_dispatcher.trigger(UpdateEvent(cDeltaSeconds));
+    {
+        // Force run this before so we get the tasks scheduled to run
+        TickBudget::Scope runner(TickBudget::Phase::kRunner);
+        m_runner.OnUpdate(UpdateEvent(cDeltaSeconds));
+    }
+
+    {
+        // The fan-out. A service that instruments itself adds a child scope, so
+        // the difference between this number and the children's is the services
+        // nobody has measured yet.
+        TickBudget::Scope services(TickBudget::Phase::kServices);
+        m_dispatcher.trigger(UpdateEvent(cDeltaSeconds));
+    }
+
+    ReportTickBudget(std::chrono::steady_clock::now());
+}
+
+void World::ReportTickBudget(std::chrono::steady_clock::time_point aNow) noexcept
+{
+    // Ten seconds: long enough that the line itself is not noise, short enough
+    // that a player only has to stand in the world for a minute to produce one.
+    constexpr auto kReportEvery = std::chrono::seconds(10);
+
+    if (m_budgetWindowStart.time_since_epoch().count() == 0)
+    {
+        m_budgetWindowStart = aNow;
+        return;
+    }
+
+    if (aNow - m_budgetWindowStart < kReportEvery)
+        return;
+
+    // The report must not be the thing that kills a frame: spdlog allocates, and
+    // this runs inside a noexcept update. A failed report costs one line and the
+    // counters are reset below either way.
+    try
+    {
+        auto& budget = TickBudget::Get();
+        const auto cUpdates = budget.Calls[static_cast<uint32_t>(TickBudget::Phase::kServices)]
+                                  .load(std::memory_order_relaxed);
+
+        if (cUpdates != 0)
+        {
+            // A phase is divided by its own call count, not by the tick count: the
+            // services throttle themselves, and dividing a 30 ms pass by every tick
+            // would report a cost that never happened.
+            const auto mean = [&budget](TickBudget::Phase aPhase) {
+                const auto cIndex = static_cast<uint32_t>(aPhase);
+                const auto cCalls = budget.Calls[cIndex].load(std::memory_order_relaxed);
+                if (cCalls == 0)
+                    return 0.0;
+                const auto cMicroseconds = budget.Microseconds[cIndex].load(std::memory_order_relaxed);
+                return static_cast<double>(cMicroseconds) / static_cast<double>(cCalls) / 1000.0;
+            };
+
+            spdlog::info("frame budget: {} ticks in 10s | pre-update {:.2f} ms | runner {:.2f} ms | "
+                         "services {:.2f} ms (character {:.2f}, transport {:.2f}, discovery {:.2f})",
+                         cUpdates,
+                         mean(TickBudget::Phase::kPreUpdate),
+                         mean(TickBudget::Phase::kRunner),
+                         mean(TickBudget::Phase::kServices),
+                         mean(TickBudget::Phase::kCharacter),
+                         mean(TickBudget::Phase::kTransport),
+                         mean(TickBudget::Phase::kDiscovery));
+        }
+
+        for (auto& microseconds : budget.Microseconds)
+            microseconds.store(0, std::memory_order_relaxed);
+        for (auto& calls : budget.Calls)
+            calls.store(0, std::memory_order_relaxed);
+    }
+    catch (...)
+    {
+    }
+
+    m_budgetWindowStart = aNow;
 }
 
 RunnerService& World::GetRunner() noexcept

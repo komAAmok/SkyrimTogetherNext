@@ -674,6 +674,44 @@ GitHub 的 release 只会增加资产:同名覆盖、异名累加。所以 `v1.2
 判据:同名前缀过滤 + `$keep` 白名单,已用真实资产清单做了一遍选择逻辑的单元测试
 (四个资产 + 一个无关文件 → 恰好删掉两个 `-sse1.6.1170`,无关文件保留)。
 
+### 追加:帧预算 —— 卡顿先量,再谈优化
+
+**结论先说**:读代码没有找到"明显写错"的热循环。客户端每帧(最高 125 Hz)依次跑
+`PreUpdateEvent`、runner、`UpdateEvent` 扇出,而各服务自己节流(移动 30 ms、
+玩家血量 500 ms、经验 1 s、派系 2 s、发现 250 ms)。也就是说,**"卡"这件事在源码里
+没有单一嫌疑点**,任何"我把它优化好了"的说法都是猜。
+
+所以这一版先让运行中的游戏自己报数,再顺手修两处可证实的每帧浪费。
+
+**新增 `Code/client/Services/TickBudget.h`**:一个 RAII scope,把耗时累加进原子计数;
+`World::Update` 每 10 秒打一行
+
+```
+frame budget: N ticks in 10s | pre-update a.aa ms | runner b.bb ms | services c.cc ms (character d.dd, transport e.ee, discovery f.ff)
+```
+
+- 每个阶段按**自己的调用次数**取均值,不按 tick 数 —— 服务是节流的,把 30 ms 的一趟摊到
+  每个 tick 上会报出一个从未发生过的成本。
+- 没插桩的代码不计入,所以 `services` 与三个子项之差就是"还没有被量过的服务";
+  这个和是下界,正是它可作证据的原因。
+- 开销:每 tick 六个 scope、每次两次 `steady_clock` 读,合计远低于 0.1 ms/s。
+- 这行日志本身在 `noexcept` 的 `World::Update` 里,`spdlog` 会分配,所以整段包在
+  `try/catch` 里:报告失败只丢一行,不能让一帧崩掉。
+
+**顺手修掉的每帧浪费(可证实,不是推测)**:
+
+- `CharacterService::ApplyCachedWeaponDraws`:原来**每个 tick 先构造一个 `std::vector`**
+  (哪怕缓存表是空的),循环里还用 `m_weaponDrawUpdates[cId]` 对同一个 map 做二次查找。
+  改为空表直接返回、`reserve` 一次、直接用结构化绑定的引用。
+- `QuestService::OnUpdate`:原来**每个 tick 新建 `Vector<uint32_t>`** 并拷贝所有持有中的
+  任务 id。任务阶段可以持续数分钟,那就是数分钟内每帧一次分配。改为成员 scratch
+  (`clear` + `reserve`),缓冲区不释放。
+
+这两条加起来不会让游戏肉眼变快 —— 它们是每帧几十字节级别的分配,不是卡顿的来源。
+把它们修掉的目的是:等帧预算那行数字回来时,不必再怀疑这两个位置。
+
+## v1.2.1(2026-11-26)
+
 ## v1.2.1(2026-11-26)
 
 ## v1.2.1(2026-11-26)

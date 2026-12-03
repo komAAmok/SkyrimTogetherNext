@@ -1,6 +1,7 @@
 #include <TiltedOnlinePCH.h>
 
 #include <Services/DiscoveryService.h>
+#include <Services/TickBudget.h>
 #include <Games/TES.h>
 
 #include <Games/References.h>
@@ -383,6 +384,11 @@ void DiscoveryService::VisitForms() noexcept
 
 void DiscoveryService::OnUpdate(const PreUpdateEvent& acUpdateEvent) noexcept
 {
+    // Counted from the top, including the frames that return on the accumulator:
+    // "discovery costs 0.01 ms" and "discovery costs 4 ms four times a second" are
+    // different diagnoses, and both show up in this number.
+    TickBudget::Scope discoveryScope(TickBudget::Phase::kDiscovery);
+
     // A quarter second is far below the rate at which the loaded actor set or the
     // grid centre can actually change, and twenty times less work than the frame
     // rate. Transitions that must not wait for it - connecting, finishing a load -

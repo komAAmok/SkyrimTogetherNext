@@ -5,6 +5,7 @@
 
 #include <Services/CharacterService.h>
 #include <Services/QuestService.h>
+#include <Services/TickBudget.h>
 #include <Services/TransportService.h>
 
 #include <Games/References.h>
@@ -346,6 +347,11 @@ void CharacterService::OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept
 
 void CharacterService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
 {
+    // Nine passes run here, and together they are the largest share of the tick
+    // that touches engine state. Reporting the total is what says whether that
+    // share is worth splitting further; see Services/TickBudget.h.
+    TickBudget::Scope characterScope(TickBudget::Phase::kCharacter);
+
     UpdateRemoteFaceGenWindow();
     RunSpawnUpdates();
     RunLocalUpdates();
@@ -2942,12 +2948,16 @@ void CharacterService::ApplyCachedWeaponDraws(const UpdateEvent& acUpdateEvent) 
     // the server or recomputed on the next tick.
     try
     {
+        // The common case is no cached draws at all, and this pass runs on every
+        // tick: allocating the removal list first made each idle tick pay for it.
+        if (m_weaponDrawUpdates.empty())
+            return;
+
         std::vector<uint32_t> toRemove{};
+        toRemove.reserve(m_weaponDrawUpdates.size());
 
-        for (auto& [cId, _] : m_weaponDrawUpdates)
+        for (auto& [cId, data] : m_weaponDrawUpdates)
         {
-            auto& data = m_weaponDrawUpdates[cId];
-
             data.m_timer += acUpdateEvent.Delta;
 
             // Remote actors get 2 passes because Skyrim's weapon drawing is the most finnicky thing in existence.

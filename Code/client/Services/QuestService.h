@@ -89,6 +89,11 @@ private:
     // Keyed by quest form ID
     Map<uint32_t, HeldStages> m_heldStages{};
 
+    // The per-tick check walks the keys of m_heldStages, and a stage can stay held
+    // for minutes: a fresh vector every tick was an allocation per frame for as
+    // long as that lasted. The buffer is cleared, not freed, between passes.
+    Vector<uint32_t> m_heldQuestScratch{};
+
     entt::scoped_connection m_joinedConnection;
     entt::scoped_connection m_updateConnection;
     entt::scoped_connection m_disconnectedConnection;

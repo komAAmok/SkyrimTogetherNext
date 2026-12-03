@@ -116,11 +116,12 @@ void QuestService::OnUpdate(const UpdateEvent&) noexcept
 
     // Checked every frame rather than on scene events: an action's done event fires before its fragment runs, and the
     // action only counts as complete afterwards, with no event of its own
-    Vector<uint32_t> questFormIds;
+    m_heldQuestScratch.clear();
+    m_heldQuestScratch.reserve(m_heldStages.size());
     for (const auto& [questFormId, _] : m_heldStages)
-        questFormIds.push_back(questFormId);
+        m_heldQuestScratch.push_back(questFormId);
 
-    for (uint32_t questFormId : questFormIds)
+    for (uint32_t questFormId : m_heldQuestScratch)
     {
         TESQuest* pQuest = Cast<TESQuest>(TESForm::GetById(questFormId));
         if (HeldStages* pHeld = GetHeldStages(questFormId, pQuest))

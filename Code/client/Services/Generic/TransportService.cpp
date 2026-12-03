@@ -1,5 +1,6 @@
 
 #include <Services/TransportService.h>
+#include <Services/TickBudget.h>
 
 #include <Events/ConnectedEvent.h>
 #include <Events/ConnectionErrorEvent.h>
@@ -1037,6 +1038,11 @@ double TransportService::GetMessageReceiveTime() const noexcept
 void TransportService::HandleUpdate(const UpdateEvent& acEvent) noexcept
 {
     TP_UNUSED(acEvent);
+
+    // The transport pump runs on this thread for most frames, and on its own
+    // during a handshake; the budget reports whichever thread got here, because
+    // both cost the player frame time.
+    TickBudget::Scope transportScope(TickBudget::Phase::kTransport);
 
     ++m_pumpTicks;
 

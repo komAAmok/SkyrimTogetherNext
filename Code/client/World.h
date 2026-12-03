@@ -20,6 +20,11 @@ struct World : entt::registry
 
     void Update() noexcept;
 
+    // Prints what the last window of ticks cost, split by phase, and clears the
+    // counters. Called from Update(); see Services/TickBudget.h for why the
+    // numbers come from the running game rather than from an estimate.
+    void ReportTickBudget(std::chrono::steady_clock::time_point aNow) noexcept;
+
     RunnerService& GetRunner() noexcept;
     TransportService& GetTransport() noexcept;
     ModSystem& GetModSystem() noexcept;
@@ -63,6 +68,11 @@ private:
 
     std::chrono::high_resolution_clock::time_point m_lastFrameTime;
     bool m_hasTicked{false};
+
+    // Start of the window the tick budget is accumulated over. The counters
+    // themselves live in TickBudget, because the services that feed them do not
+    // have a pointer to the world.
+    std::chrono::steady_clock::time_point m_budgetWindowStart{};
 
     // Keeps the companion-plugin transport subscribed for the lifetime of the
     // world; the service itself outlives it so plugin callbacks stay valid.

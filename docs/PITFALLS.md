@@ -22222,3 +22222,58 @@ v1.2.2 的 Release 只有 `SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip` 与
 
 现在的做法:发布之后按本次写出的文件名做白名单,把 release 上其余同前缀 zip 删掉
 (`gh release delete-asset`),清理失败只告警 —— 一个已经发布的 release 不该因为清理失败变红。
+## 173. "游戏变卡"不能靠读代码下结论
+
+### 173.1 这一轮实际看到了什么
+
+把客户端每帧的入口(`World::Update`)、扇出到的十几个服务、以及 `CharacterService`
+的九趟扫描全读了一遍,结果是:**没有一处是"明显写错"的热循环**。
+
+- `World::Update` 有 8 ms 地板,最高 125 Hz;
+- 移动快照 30 ms 一次,且低优先级 actor 每三趟才发一次;
+- 战斗 1 s、经验 1 s、派系 2 s、玩家血量 500 ms、发现 250 ms、overlay 数据 1 s;
+- `SerializeActions` 第一行就是 `if (Actions.empty()) return;`;
+- `ProcessLeveledConforms`、`QuestService::OnUpdate` 都先判空再干活。
+
+也就是说,按"看起来重不重"排序,只能得到一堆候选,得不到根因。而**候选不是判据**。
+
+### 173.2 为什么不能凭代码断言
+
+同一段代码在不同机器上的代价可以差一个数量级,而差的那部分恰恰都不在这份源码里:
+
+- `TESForm::GetById`、`PlayerCharacter::Get`、`INISettingCollection::GetSetting` 全是跨进程
+  边界上的引擎调用,它们的耗时取决于玩家的运行时版本、加载顺序和当前 cell;
+- 一次 `Cast<Actor>` 背后是 RTTI 表;一次 `IsInCombat` 背后是引擎的 actor 状态;
+- 一个 30 ms 的 pass 里如果对 200 个 local actor 各做一次引擎查询,在没有数字之前,
+  "200 次查表很便宜"和"200 次查表就是卡的原因"两句话一样像真的。
+
+这个仓库的老毛病正是这样来的:`PITFALLS` 里那些"某个偏移读错一位"的事故,都不是靠
+读代码发现的,是靠一个能对上的数字。
+
+### 173.3 所以先装表
+
+`Services/TickBudget.h` + `World::Update` 里每 10 秒一行 `frame budget:`:
+
+- 分 `pre-update` / `runner` / `services` 三段,`services` 再拆 `character` / `transport` /
+  `discovery` 三个子项;
+- 每个阶段除以**自己的调用次数**,不除以 tick 数 —— 否则节流的 pass 会被摊薄成一个
+  好看的数字,而它每 30 ms 才真跑一次;
+- 可加性:**没插桩的部分不计入**,所以 `services` 减三个子项就是"还没量到的服务",
+  这个数只会低不会高。
+
+判据怎么读:
+
+| 那一行长什么样 | 说明什么 |
+| --- | --- |
+| `services 0.2 ms` | 服务的扇出不是卡顿来源,去查 hook、渲染、UI 进程 |
+| `character 4 ms` | 九趟扫描里有一趟贵,下一轮把它拆成九项 |
+| `discovery 3 ms`,每 10 秒出现四次 | `VisitCell` 的单次成本高,而不是频率高 |
+| `pre-update` 接近 0 而 `services` 高 | 与 cell 遍历无关,纯服务层 |
+
+### 173.4 教训
+
+1. **"这行代码看起来重"是假设,不是证据。** 上一节那条 30 ms 的快照里有 200 次引擎调用,
+   它可以花 50 µs,也可以花 5 ms,源码不告诉你。
+2. **先加计数,再加 if。** 没有基线的优化无法证明有效,也无法证明没有把别的地方弄慢。
+3. **除以谁很关键。** 节流的 pass 除以 tick 数,会把"每 30 ms 花 4 ms"报成"每帧 0.96 ms",
+   于是最贵的那一项在报告里恰好最不显眼。

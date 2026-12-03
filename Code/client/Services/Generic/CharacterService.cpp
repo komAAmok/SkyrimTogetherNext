@@ -2953,11 +2953,19 @@ void CharacterService::ApplyCachedWeaponDraws(const UpdateEvent& acUpdateEvent) 
         if (m_weaponDrawUpdates.empty())
             return;
 
+        // An explicit iterator rather than `auto& [cId, data] : map`: MSVC rejects
+        // the structured binding form here with C3490 ("cannot be modified because
+        // it is being accessed through a const object"), which the previous shape
+        // of this loop had worked around by looking the same entry up a second time
+        // through operator[]. it->second is unambiguously a mutable reference.
         std::vector<uint32_t> toRemove{};
         toRemove.reserve(m_weaponDrawUpdates.size());
 
-        for (auto& [cId, data] : m_weaponDrawUpdates)
+        for (auto it = m_weaponDrawUpdates.begin(); it != m_weaponDrawUpdates.end(); ++it)
         {
+            const uint32_t cId = it->first;
+            auto& data = it->second;
+
             data.m_timer += acUpdateEvent.Delta;
 
             // Remote actors get 2 passes because Skyrim's weapon drawing is the most finnicky thing in existence.

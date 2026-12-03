@@ -701,24 +701,17 @@ frame budget: N ticks in 10s | pre-update a.aa ms | runner b.bb ms | services c.
 **顺手修掉的每帧浪费(可证实,不是推测)**:
 
 - `CharacterService::ApplyCachedWeaponDraws`:原来**每个 tick 先构造一个 `std::vector`**
-  (哪怕缓存表是空的),循环里还用 `m_weaponDrawUpdates[cId]` 对同一个 map 做二次查找。
-  改为空表直接返回、`reserve` 一次、直接用结构化绑定的引用。
+  (哪怕缓存表是空的)。改为空表直接返回 + `reserve` 一次。
+  **更正**:本轮一开始还把循环里的 `m_weaponDrawUpdates[cId]` 当成"冗余的二次查找"删掉了,
+  结果 `#206`/`#207` 两次在 CI 上编译失败 —— `C3490: 'm_timer' cannot be modified because it is
+  being accessed through a const object`。这个容器的迭代只给 const 引用(结构化绑定也因此写不进去),
+  那次 `operator[]` 是**唯一**能改到值的路径,不是疏忽。已改回,并在注释里写明原因。
 - `QuestService::OnUpdate`:原来**每个 tick 新建 `Vector<uint32_t>`** 并拷贝所有持有中的
   任务 id。任务阶段可以持续数分钟,那就是数分钟内每帧一次分配。改为成员 scratch
   (`clear` + `reserve`),缓冲区不释放。
 
 这两条加起来不会让游戏肉眼变快 —— 它们是每帧几十字节级别的分配,不是卡顿的来源。
 把它们修掉的目的是:等帧预算那行数字回来时,不必再怀疑这两个位置。
-
-## v1.2.1(2026-11-26)
-
-## v1.2.1(2026-11-26)
-
-## v1.2.1(2026-11-26)
-
-## v1.2.1(2026-11-26)
-
-## v1.2.1(2026-11-26)
 
 ## v1.2.1(2026-11-26)
 

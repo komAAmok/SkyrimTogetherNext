@@ -22277,3 +22277,35 @@ v1.2.2 的 Release 只有 `SkyrimTogetherNextMod-v1.2.2-sse1.6.1170.zip` 与
 2. **先加计数,再加 if。** 没有基线的优化无法证明有效,也无法证明没有把别的地方弄慢。
 3. **除以谁很关键。** 节流的 pass 除以 tick 数,会把"每 30 ms 花 4 ms"报成"每帧 0.96 ms",
    于是最贵的那一项在报告里恰好最不显眼。
+
+## 174. 这个仓库的 `Map` 迭代只给 const 引用 —— `operator[]` 不是冗余
+
+帧预算那次提交里,我"顺手"把 `CharacterService::ApplyCachedWeaponDraws` 循环里的
+`m_weaponDrawUpdates[cId]` 删了,理由是"同一个 map 查两遍"。两次 CI 连续失败:
+
+    CharacterService.cpp(2961): error C3490: 'm_timer' cannot be modified
+      because it is being accessed through a const object
+
+换成显式迭代器 `auto& data = it->second` 也一样(`#207`,2969/2988 行)。结论只有一种:
+**这个 `Map` 的迭代器给的是 const 引用**,不论容器本身是不是 const
+(成员声明 `Map<uint32_t, WeaponDrawData> m_weaponDrawUpdates{};` 非 const,
+所属函数 `ApplyCachedWeaponDraws` 也非 const)。结构化绑定因此写不进去,
+`operator[]` 是唯一能拿到可写值的入口 —— 原代码那次"二次查找"是**必需的绕法**,
+不是疏忽。
+
+`Map` 的别名定义在 `Libraries/`(子模块,本机 0 文件),看不到实现;但 CI 已经给出了
+不需要看实现的判据:同一段里 `operator[]` 可写、迭代不可写。
+
+### 174.1 规则
+
+- 在这个仓库里改 `Map`/`Vector`/`String` 这类 `TiltedPhoques::` 容器的**写操作**前,
+  先找一处**已经编译通过**的同类写法照着抄;有疑问就用 `operator[]`/`at()`,
+  不要用迭代器或结构化绑定去写值。
+- 把"顺手删掉的查找"当成一次独立改动:它能编译,不等于它等价。
+- CI 报 `C3490` 时,先怀疑容器给你的引用是不是 const,再怀疑自己的 `auto&`。
+
+### 174.2 顺带修掉的一处文档损坏
+
+前四次往 `CHANGELOG.md` 里插入小节时,插入块自身结尾带了 `## v1.2.1(2026-11-26)`,
+而插入点也以同一行开头,于是每插一次就多一行重复标题,累计成了 6 行。
+已合并为一行,其余内容逐行未动(`check_docs.py` 的版本计数仍是 13)。

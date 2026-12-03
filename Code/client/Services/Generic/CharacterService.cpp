@@ -2953,18 +2953,19 @@ void CharacterService::ApplyCachedWeaponDraws(const UpdateEvent& acUpdateEvent) 
         if (m_weaponDrawUpdates.empty())
             return;
 
-        // An explicit iterator rather than `auto& [cId, data] : map`: MSVC rejects
-        // the structured binding form here with C3490 ("cannot be modified because
-        // it is being accessed through a const object"), which the previous shape
-        // of this loop had worked around by looking the same entry up a second time
-        // through operator[]. it->second is unambiguously a mutable reference.
+        // The value is reached through operator[] rather than through the binding
+        // above, and that is not an oversight: this Map's iteration yields const
+        // references, so writing through it is C3490 ("cannot be modified because
+        // it is being accessed through a const object"). The early return above is
+        // the part this pass really saves; the second lookup stays until the
+        // container offers a mutable iterator.
         std::vector<uint32_t> toRemove{};
         toRemove.reserve(m_weaponDrawUpdates.size());
 
-        for (auto it = m_weaponDrawUpdates.begin(); it != m_weaponDrawUpdates.end(); ++it)
+        for (const auto& entry : m_weaponDrawUpdates)
         {
-            const uint32_t cId = it->first;
-            auto& data = it->second;
+            const uint32_t cId = entry.first;
+            auto& data = m_weaponDrawUpdates[cId];
 
             data.m_timer += acUpdateEvent.Delta;
 
